@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
+  
+  <path d="M 156 262 Q 62 276 112 302 Q 162 328 322 360" fill="none" stroke="#6B8BA8" stroke-width="10" stroke-linecap="round" />
+
+  
+  <path d="M 178 249 A 44 15 0 1 0 222 249" fill="none" stroke="#06294E" stroke-width="14" stroke-linecap="round" />
+
+  
+  <circle cx="95" cy="285" r="9.5" fill="#FFFFFF" stroke="#06294E" stroke-width="4.5" />
+  <circle cx="160" cy="321" r="9.5" fill="#FFFFFF" stroke="#06294E" stroke-width="4.5" />
+
+  
+  <path d="M 200 68 C 156 68 122 102 122 146 C 122 192 174 236 196 259 C 198.5 261.5 201.5 261.5 204 259 C 226 236 278 192 278 146 C 278 102 244 68 200 68 Z" fill="#E31E24" />
+
+  
+  <text x="198" y="170" text-anchor="middle" fill="#FFFFFF" font-family="Arial, Helvetica, sans-serif" font-size="74" font-weight="900" font-style="italic" letter-spacing="-2">KL</text>
+</svg>

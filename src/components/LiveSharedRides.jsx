@@ -1,0 +1,452 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Check, ExternalLink, Loader2, Plus, Trash2, Users } from 'lucide-react';
+import { supabase } from '../lib/supabase';
+
+function buildUberUrl(ride) {
+  if (!ride.from_lat || !ride.from_lng || !ride.to_lat || !ride.to_lng) return null;
+  const params = new URLSearchParams({
+    action: 'setPickup',
+    'pickup[latitude]': String(ride.from_lat),
+    'pickup[longitude]': String(ride.from_lng),
+    'pickup[nickname]': ride.from_name,
+    'dropoff[latitude]': String(ride.to_lat),
+    'dropoff[longitude]': String(ride.to_lng),
+    'dropoff[nickname]': ride.to_name,
+  });
+  return `https://m.uber.com/ul/?${params.toString()}`;
+}
+
+export default function LiveSharedRides({
+  fromStop,
+  toStop,
+  estimatedTotalPrice = 12.0,
+  lineNote = '',
+}) {
+  const [rides, setRides] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [showForm, setShowForm] = useState(false);
+
+  const [displayName, setDisplayName] = useState(() => {
+    try {
+      return localStorage.getItem('kl_display_name') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [meetingPoint, setMeetingPoint] = useState('');
+  const [seatsTotal, setSeatsTotal] = useState(4);
+  const [submitting, setSubmitting] = useState(false);
+  const [joiningId, setJoiningId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [joinedIds, setJoinedIds] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('kl_joined_rides') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [ownTokens, setOwnTokens] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('kl_ride_tokens') || '{}');
+    } catch {
+      return {};
+    }
+  });
+
+  const loadRides = useCallback(async () => {
+    const { data, error: err } = await supabase
+      .from('shared_rides')
+      .select('*')
+      .gt('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: false })
+      .limit(20);
+
+    if (err) {
+      setError('Live-Gruppen konnten nicht geladen werden.');
+    } else {
+      setError('');
+      setRides(data || []);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    loadRides();
+
+    const channel = supabase
+      .channel('shared-rides-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'shared_rides' },
+        () => {
+          loadRides();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [loadRides]);
+
+  const rememberName = (name) => {
+    setDisplayName(name);
+    try {
+      localStorage.setItem('kl_display_name', name);
+    } catch {}
+  };
+
+  const markJoined = (rideId) => {
+    const next = [...new Set([...joinedIds, rideId])];
+    setJoinedIds(next);
+    try {
+      localStorage.setItem('kl_joined_rides', JSON.stringify(next));
+    } catch {}
+  };
+
+  const handleCreateRide = async (e) => {
+    e.preventDefault();
+    const cleanName = displayName.trim();
+    if (!cleanName || !fromStop || !toStop) return;
+
+    setSubmitting(true);
+    setError('');
+    try {
+      const payload = {
+        from_name: fromStop.shortName || fromStop.name,
+        to_name: toStop.shortName || toStop.name,
+        from_lat: fromStop.coords?.[0] ?? null,
+        from_lng: fromStop.coords?.[1] ?? null,
+        to_lat: toStop.coords?.[0] ?? null,
+        to_lng: toStop.coords?.[1] ?? null,
+        host_name: cleanName,
+        line_note: lineNote || 'ÖPNV ausgefallen / verspätet',
+        meeting_point:
+          meetingPoint.trim() || `${fromStop.shortName || fromStop.name} · Haupteingang / Taxistand`,
+        provider: 'Uber / Taxi Shared',
+        total_price_eur: Number(estimatedTotalPrice.toFixed(2)),
+        seats_total: seatsTotal,
+        seats_taken: 1,
+        participants: [cleanName],
+        status: 'open',
+      };
+
+      const { data, error: insertErr } = await supabase
+        .from('shared_rides')
+        .insert(payload)
+        .select()
+        .single();
+
+      if (insertErr) throw insertErr;
+      if (data?.id) {
+        markJoined(data.id);
+        const token =
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+        await supabase
+          .from('shared_ride_secrets')
+          .insert({ ride_id: data.id, delete_token: token });
+        const nextTokens = { ...ownTokens, [data.id]: token };
+        setOwnTokens(nextTokens);
+        try {
+          localStorage.setItem('kl_ride_tokens', JSON.stringify(nextTokens));
+        } catch {}
+      }
+      setShowForm(false);
+      setMeetingPoint('');
+      await loadRides();
+    } catch (err) {
+      setError(`Konnte Gruppe nicht erstellen: ${err.message}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteRide = async (rideId) => {
+    const token = ownTokens[rideId];
+    if (!token) return;
+    setDeletingId(rideId);
+    setError('');
+    try {
+      const { data: ok, error: delErr } = await supabase.rpc('delete_own_shared_ride', {
+        p_ride_id: rideId,
+        p_token: token,
+      });
+      if (delErr) throw delErr;
+      if (ok) {
+        const nextTokens = { ...ownTokens };
+        delete nextTokens[rideId];
+        setOwnTokens(nextTokens);
+        try {
+          localStorage.setItem('kl_ride_tokens', JSON.stringify(nextTokens));
+        } catch {}
+        await loadRides();
+      }
+    } catch (err) {
+      setError(`Löschen fehlgeschlagen: ${err.message}`);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleJoinRide = async (ride) => {
+    let name = displayName.trim();
+    if (!name) {
+      const entered = window.prompt('Dein Vorname für die Fahrgemeinschaft:');
+      if (!entered || !entered.trim()) return;
+      name = entered.trim();
+      rememberName(name);
+    }
+
+    if (ride.seats_taken >= ride.seats_total) return;
+
+    setJoiningId(ride.id);
+    setError('');
+    try {
+      const existing = Array.isArray(ride.participants) ? ride.participants : [];
+      const nextParticipants = [...existing, name];
+      const nextTaken = Math.min(ride.seats_total, ride.seats_taken + 1);
+      const nextStatus = nextTaken >= ride.seats_total ? 'full' : 'open';
+
+      const { error: updErr } = await supabase
+        .from('shared_rides')
+        .update({
+          seats_taken: nextTaken,
+          participants: nextParticipants,
+          status: nextStatus,
+        })
+        .eq('id', ride.id)
+        .lt('seats_taken', ride.seats_total);
+
+      if (updErr) throw updErr;
+      markJoined(ride.id);
+      await loadRides();
+    } catch (err) {
+      setError(`Beitritt fehlgeschlagen: ${err.message}`);
+    } finally {
+      setJoiningId(null);
+    }
+  };
+
+  return (
+    <div className="border-b border-neutral-200 bg-white">
+      <div className="flex items-center justify-between gap-2 border-b border-neutral-100 px-4 py-3">
+        <div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2 w-2 rounded-full bg-emerald-600" />
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-700">
+              Live-Fahrgemeinschaften in KL
+            </h3>
+          </div>
+          <p className="mt-0.5 text-[11px] text-neutral-500">
+            Echtzeit über alle Geräte – teile ein Taxi oder Uber mit anderen Betroffenen.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowForm((v) => !v)}
+          disabled={!fromStop || !toStop}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#042449] px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#0a366b] disabled:opacity-40"
+          title={!fromStop || !toStop ? 'Zuerst oben Start & Ziel eingeben' : 'Neue Gruppe starten'}
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Fahrt teilen</span>
+        </button>
+      </div>
+
+      {/* Create New Live Shared Ride Form */}
+      {showForm && fromStop && toStop && (
+        <form
+          onSubmit={handleCreateRide}
+          className="space-y-2.5 border-b border-neutral-200 bg-neutral-50 px-4 py-3.5"
+        >
+          <div className="text-xs font-semibold text-neutral-800">
+            Neue Gruppe: {fromStop.shortName || fromStop.name} → {toStop.shortName || toStop.name}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              type="text"
+              required
+              maxLength={40}
+              value={displayName}
+              onChange={(e) => rememberName(e.target.value)}
+              placeholder="Dein Vorname (z. B. Colin)"
+              className="rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 outline-none focus:border-neutral-900"
+            />
+            <input
+              type="text"
+              maxLength={80}
+              value={meetingPoint}
+              onChange={(e) => setMeetingPoint(e.target.value)}
+              placeholder={`Treffpunkt (z. B. ${fromStop.shortName || 'Taxistand'})`}
+              className="rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 outline-none focus:border-neutral-900"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs text-neutral-600">
+              <span>Plätze:</span>
+              {[3, 4, 6].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setSeatsTotal(n)}
+                  className={`tabular rounded px-2 py-0.5 text-xs font-medium ${
+                    seatsTotal === n
+                      ? 'bg-neutral-900 text-white'
+                      : 'border border-neutral-200 bg-white text-neutral-600'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+              <span className="tabular ml-1 text-[11px] text-neutral-500">
+                (ca. {(estimatedTotalPrice / seatsTotal).toFixed(2).replace('.', ',')} € bei voll)
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                className="rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-100"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center gap-1 rounded-md bg-red-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+              >
+                {submitting && <Loader2 className="h-3 w-3 animate-spin" />}
+                <span>Live stellen</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {error && (
+        <div className="mx-4 my-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-6 text-xs text-neutral-500">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <span>Lade Live-Gruppen…</span>
+        </div>
+      ) : rides.length === 0 ? (
+        <div className="px-4 py-5 text-center text-xs text-neutral-500">
+          Aktuell noch keine aktive Fahrgemeinschaft.{' '}
+          {fromStop && toStop
+            ? 'Klicke oben auf „Fahrt teilen“, um die erste Gruppe live zu starten.'
+            : 'Gib oben Start & Ziel ein, um eine Gruppe zu starten.'}
+        </div>
+      ) : (
+        <div className="divide-y divide-neutral-100">
+          {rides.map((ride) => {
+            const perPerson = Number(ride.total_price_eur) / Math.max(1, ride.seats_taken);
+            const nextPerPerson =
+              Number(ride.total_price_eur) / Math.min(ride.seats_total, ride.seats_taken + 1);
+            const isFull = ride.seats_taken >= ride.seats_total || ride.status === 'full';
+            const alreadyJoined = joinedIds.includes(ride.id);
+            const uberUrl = buildUberUrl(ride);
+            const names = Array.isArray(ride.participants) ? ride.participants : [ride.host_name];
+
+            return (
+              <div key={ride.id} className="px-4 py-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-neutral-900">
+                      {ride.from_name} → {ride.to_name}
+                    </div>
+                    <p className="mt-0.5 text-xs text-neutral-600">{ride.meeting_point}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-neutral-500">
+                      <span className="inline-flex items-center gap-1 font-medium text-neutral-700">
+                        <Users className="h-3 w-3" />
+                        {ride.seats_taken}/{ride.seats_total} Plätze
+                      </span>
+                      <span>· Dabei: {names.join(', ')}</span>
+                    </div>
+                  </div>
+
+                  <div className="tabular shrink-0 text-right">
+                    <div className="text-sm font-semibold text-neutral-900">
+                      ca. {perPerson.toFixed(2).replace('.', ',')} € p. P.
+                    </div>
+                    {!isFull && !alreadyJoined && (
+                      <div className="text-[11px] text-emerald-700">
+                        mit dir: ca. {nextPerPerson.toFixed(2).replace('.', ',')} €
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-neutral-400">
+                    {ride.line_note || ride.provider}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {ownTokens[ride.id] && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRide(ride.id)}
+                        disabled={deletingId === ride.id}
+                        className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-[#d81920] transition hover:bg-red-50 disabled:opacity-50"
+                        title="Eigene Anzeige löschen"
+                      >
+                        {deletingId === ride.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        <span>Löschen</span>
+                      </button>
+                    )}
+                    {uberUrl && (
+                      <a
+                        href={uberUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                      >
+                        <span>Uber</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                    {alreadyJoined ? (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">
+                        <Check className="h-3 w-3" />
+                        Dabei
+                      </span>
+                    ) : isFull ? (
+                      <span className="rounded-md bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-500">
+                        Voll
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleJoinRide(ride)}
+                        disabled={joiningId === ride.id}
+                        className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-3 py-1 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
+                      >
+                        {joiningId === ride.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                        <span>Beitreten</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

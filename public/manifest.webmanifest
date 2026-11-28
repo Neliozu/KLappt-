@@ -1,0 +1,30 @@
+{
+  "name": "KLappt · Ko-Mobilität Kaiserslautern",
+  "short_name": "KLappt",
+  "description": "ÖPNV, Regionalzüge, Sharing, Live-Fahrgemeinschaften und Direktbuchung für Kaiserslautern.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#042449",
+  "lang": "de",
+  "icons": [
+    {
+      "src": "/klappt-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

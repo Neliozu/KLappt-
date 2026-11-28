@@ -1,0 +1,63 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+:root {
+  --kl-navy: #042449;
+  --kl-navy-hover: #0a366b;
+  --kl-red: #d81920;
+  --kl-red-hover: #b8141a;
+  --kl-steel: #6989ab;
+  --kl-surface: #f4f7fa;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.leaflet-container {
+  font-family: inherit;
+  z-index: 0;
+  background: #edf2f7;
+}
+
+.custom-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.custom-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: rgba(4, 36, 73, 0.22);
+  border-radius: 9999px;
+}
+
+html.easy-mode {
+  font-size: 19.5px;
+}
+
+html.easy-mode .text-\[10px\],
+html.easy-mode .text-\[11px\] {
+  font-size: 0.78rem;
+  line-height: 1.3;
+}
+
+html.easy-mode .stop-input-row {
+  min-height: 58px;
+}
+
+.easy-mode button:not(.icon-btn),
+.easy-mode a {
+  min-height: 44px;
+}
