@@ -17,11 +17,16 @@ function haversineMeters(c1, c2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, cacheSeconds = 0) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (cacheSeconds > 0) {
+    res.setHeader('Cache-Control', `public, max-age=${cacheSeconds}`);
+  }
   res.end(JSON.stringify(payload));
 }
+
+let disruptionsCache = { ts: 0, payload: null };
 
 export function mobilityApiPlugin() {
   return {
@@ -137,8 +142,12 @@ export function mobilityApiPlugin() {
             });
           }
 
-          // GET /api/disruptions (Bus: Ausfall oder >10 Min; Zug Ab-/Ankunft KL: Ausfall oder >=20 Min)
+          // GET /api/disruptions (Bus: Ausfall oder >=10 Min; Zug Ab-/Ankunft KL: Ausfall oder >=20 Min)
           if (pathname === '/api/disruptions') {
+            if (disruptionsCache.payload && Date.now() - disruptionsCache.ts < 25_000) {
+              return sendJson(res, 200, disruptionsCache.payload, 20);
+            }
+
             const [railRes, hbfRes, stiftsRes, uniRes, einRes] = await Promise.allSettled([
               PROVIDERS.trains.getDisruptionsKL(),
               PROVIDERS.vrn.getDepartures('de:07312:9035', 35),
@@ -178,11 +187,13 @@ export function mobilityApiPlugin() {
               return (b.delayMin || 0) - (a.delayMin || 0);
             });
 
-            return sendJson(res, 200, {
+            const payload = {
               fetchedAt: new Date().toISOString(),
               checkedCount: railData.checkedCount + vrnDeps.length,
               disruptions: issues.slice(0, 20),
-            });
+            };
+            disruptionsCache = { ts: Date.now(), payload };
+            return sendJson(res, 200, payload, 20);
           }
 
           // GET /api/gbfs/vehicles?lat=...&lng=...
@@ -194,7 +205,7 @@ export function mobilityApiPlugin() {
                 ? [lat, lng]
                 : [49.4401, 7.7716];
             const data = await PROVIDERS.gbfs.getMapVehicles(center, 45);
-            return sendJson(res, 200, data);
+            return sendJson(res, 200, data, 30);
           }
 
           // GET /api/trips?from=...&to=...&accessible=0|1&maxWalkMeters=350

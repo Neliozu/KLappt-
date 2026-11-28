@@ -1,4 +1,21 @@
 const VRN_BASE = 'https://trias.vrn.de/vrn';
+const stopSearchCache = new Map();
+const STOP_CACHE_TTL_MS = 60_000;
+
+async function fetchVrnJson(url, timeoutMs = 4500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`VRN HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function formatBerlinDateTime(date = new Date()) {
   const parts = new Intl.DateTimeFormat('de-DE', {
@@ -70,6 +87,10 @@ function estimateVrnPrice(distanceKm) {
 const KL_CENTER_COORDS = [49.4401, 7.7716];
 
 async function queryVrnStopfinder(term) {
+  const key = term.toLowerCase();
+  const cached = stopSearchCache.get(key);
+  if (cached && Date.now() - cached.ts < STOP_CACHE_TTL_MS) return cached.locations;
+
   const params = new URLSearchParams({
     outputFormat: 'RapidJSON',
     type_sf: 'any',
@@ -78,12 +99,11 @@ async function queryVrnStopfinder(term) {
     locationServerActive: '1',
   });
 
-  const res = await fetch(`${VRN_BASE}/XML_STOPFINDER_REQUEST?${params.toString()}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) throw new Error(`VRN Stopfinder HTTP ${res.status}`);
-  const data = await res.json();
-  return data.locations || [];
+  const data = await fetchVrnJson(`${VRN_BASE}/XML_STOPFINDER_REQUEST?${params.toString()}`, 3500);
+  const locations = data.locations || [];
+  if (stopSearchCache.size > 80) stopSearchCache.clear();
+  stopSearchCache.set(key, { ts: Date.now(), locations });
+  return locations;
 }
 
 export async function searchVrnStops(query, refCoords = KL_CENTER_COORDS) {
@@ -183,11 +203,7 @@ export async function getVrnDepartures(stopId, limit = 16) {
     limit: String(limit),
   });
 
-  const res = await fetch(`${VRN_BASE}/XML_DM_REQUEST?${params.toString()}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) throw new Error(`VRN DM HTTP ${res.status}`);
-  const data = await res.json();
+  const data = await fetchVrnJson(`${VRN_BASE}/XML_DM_REQUEST?${params.toString()}`, 4000);
 
   return (data.stopEvents || []).slice(0, limit).map((ev, idx) => {
     const planned = ev.departureTimePlanned;
@@ -280,11 +296,7 @@ export async function getVrnTrips(originId, destId, options = {}) {
     params.set('exclMOT_14', '1');
   }
 
-  const res = await fetch(`${VRN_BASE}/XML_TRIP_REQUEST2?${params.toString()}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) throw new Error(`VRN Trip HTTP ${res.status}`);
-  const data = await res.json();
+  const data = await fetchVrnJson(`${VRN_BASE}/XML_TRIP_REQUEST2?${params.toString()}`, 4500);
 
   const journeys = (data.journeys || []).map((journey, jIdx) => {
     const legs = journey.legs || [];

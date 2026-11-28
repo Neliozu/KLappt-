@@ -6,7 +6,12 @@ const GBFS_FEEDS = {
 
 // Kaiserslautern bounding box
 const KL_BBOX = { minLat: 49.37, maxLat: 49.51, minLon: 7.64, maxLon: 7.89 };
-const CACHE_TTL_MS = 60_000;
+const CACHE_FRESH_MS = 90_000; // 90s frisch
+const CACHE_STALE_MS = 600_000; // bis 10 Min sofort aus Cache (Stale-While-Revalidate)
+const STATIC_TTL_MS = 1_800_000; // 30 Min Cache für Discovery-URLs & statische Stationsnamen
+
+let inFlightRefresh = null;
+const staticCache = new Map();
 
 let cache = {
   fetchedAt: 0,
@@ -43,7 +48,7 @@ function haversineMeters(c1, c2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-async function fetchJson(url, timeoutMs = 5000) {
+async function fetchJson(url, timeoutMs = 3800) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -53,6 +58,14 @@ async function fetchJson(url, timeoutMs = 5000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchStaticCached(key, url) {
+  const hit = staticCache.get(key);
+  if (hit && Date.now() - hit.ts < STATIC_TTL_MS) return hit.data;
+  const data = await fetchJson(url, 4000);
+  staticCache.set(key, { ts: Date.now(), data });
+  return data;
 }
 
 function pickFeedUrl(discoveryJson, feedName) {
@@ -65,12 +78,15 @@ function pickFeedUrl(discoveryJson, feedName) {
 }
 
 async function loadVrnNextbike() {
-  const disc = await fetchJson(GBFS_FEEDS.vrnnextbike);
+  const disc = await fetchStaticCached('disc-nb', GBFS_FEEDS.vrnnextbike);
   const infoUrl = pickFeedUrl(disc, 'station_information');
   const statusUrl = pickFeedUrl(disc, 'station_status');
   if (!infoUrl || !statusUrl) return [];
 
-  const [infoJson, statusJson] = await Promise.all([fetchJson(infoUrl), fetchJson(statusUrl)]);
+  const [infoJson, statusJson] = await Promise.all([
+    fetchStaticCached('info-nb', infoUrl),
+    fetchJson(statusUrl),
+  ]);
   const statusMap = new Map(
     (statusJson.data?.stations || []).map((st) => [String(st.station_id), st])
   );
@@ -97,7 +113,7 @@ async function loadVrnNextbike() {
 }
 
 async function loadDottScooters() {
-  const disc = await fetchJson(GBFS_FEEDS.dott_kl);
+  const disc = await fetchStaticCached('disc-dott', GBFS_FEEDS.dott_kl);
   const freeBikesUrl = pickFeedUrl(disc, 'free_bike_status');
   if (!freeBikesUrl) return [];
 
@@ -126,13 +142,16 @@ async function loadDottScooters() {
 }
 
 async function loadStadtmobilCars() {
-  const disc = await fetchJson(GBFS_FEEDS.stadtmobil_kl);
+  const disc = await fetchStaticCached('disc-smr', GBFS_FEEDS.stadtmobil_kl);
   const feeds = disc?.data?.feeds || [];
   const infoUrl = feeds.find((f) => f.name === 'station_information')?.url;
   const statusUrl = feeds.find((f) => f.name === 'station_status')?.url;
   if (!infoUrl || !statusUrl) return [];
 
-  const [infoJson, statusJson] = await Promise.all([fetchJson(infoUrl), fetchJson(statusUrl)]);
+  const [infoJson, statusJson] = await Promise.all([
+    fetchStaticCached('info-smr', infoUrl),
+    fetchJson(statusUrl),
+  ]);
   const statusMap = new Map(
     (statusJson.data?.stations || []).map((st) => [String(st.station_id), st])
   );
@@ -157,42 +176,62 @@ async function loadStadtmobilCars() {
     });
 }
 
+async function refreshGbfsSnapshot() {
+  if (inFlightRefresh) return inFlightRefresh;
+
+  inFlightRefresh = (async () => {
+    try {
+      const [stationsRes, scootersRes, carsRes] = await Promise.allSettled([
+        loadVrnNextbike(),
+        loadDottScooters(),
+        loadStadtmobilCars(),
+      ]);
+
+      const stations = stationsRes.status === 'fulfilled' ? stationsRes.value : cache.stations;
+      const scooters = scootersRes.status === 'fulfilled' ? scootersRes.value : cache.scooters;
+      const carStations = carsRes.status === 'fulfilled' ? carsRes.value : cache.carStations;
+
+      const totalBikes = stations.reduce((sum, s) => sum + s.bikesAvailable, 0);
+      const totalCars = carStations.reduce((sum, s) => sum + s.carsAvailable, 0);
+
+      cache = {
+        fetchedAt: Date.now(),
+        stations,
+        scooters,
+        carStations,
+        meta: {
+          vrnnextbikeStations: stations.length,
+          vrnnextbikeBikes: totalBikes,
+          dottScooters: scooters.length,
+          stadtmobilCars: totalCars,
+          version: '2.3/3.0',
+        },
+      };
+      return cache;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
+}
+
 export async function getGbfsSnapshot() {
-  if (
-    Date.now() - cache.fetchedAt < CACHE_TTL_MS &&
-    (cache.stations.length > 0 || cache.scooters.length > 0 || cache.carStations.length > 0)
-  ) {
+  const age = Date.now() - cache.fetchedAt;
+  const hasData =
+    cache.stations.length > 0 || cache.scooters.length > 0 || cache.carStations.length > 0;
+
+  if (hasData && age < CACHE_FRESH_MS) {
     return cache;
   }
 
-  const [stationsRes, scootersRes, carsRes] = await Promise.allSettled([
-    loadVrnNextbike(),
-    loadDottScooters(),
-    loadStadtmobilCars(),
-  ]);
+  // Stale-While-Revalidate: sofortige Antwort aus Cache + Hintergrund-Update
+  if (hasData && age < CACHE_STALE_MS) {
+    refreshGbfsSnapshot().catch(() => {});
+    return cache;
+  }
 
-  const stations = stationsRes.status === 'fulfilled' ? stationsRes.value : cache.stations;
-  const scooters = scootersRes.status === 'fulfilled' ? scootersRes.value : cache.scooters;
-  const carStations = carsRes.status === 'fulfilled' ? carsRes.value : cache.carStations;
-
-  const totalBikes = stations.reduce((sum, s) => sum + s.bikesAvailable, 0);
-  const totalCars = carStations.reduce((sum, s) => sum + s.carsAvailable, 0);
-
-  cache = {
-    fetchedAt: Date.now(),
-    stations,
-    scooters,
-    carStations,
-    meta: {
-      vrnnextbikeStations: stations.length,
-      vrnnextbikeBikes: totalBikes,
-      dottScooters: scooters.length,
-      stadtmobilCars: totalCars,
-      version: '2.3/3.0',
-    },
-  };
-
-  return cache;
+  return refreshGbfsSnapshot();
 }
 
 /**

@@ -83,7 +83,7 @@ function estimateRailPrice(distKm) {
   return 16.5;
 }
 
-async function fetchTransitous(path, timeoutMs = 5000) {
+async function fetchTransitous(path, timeoutMs = 3500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accessibility,
   AlertTriangle,
@@ -75,7 +75,7 @@ export default function App() {
   const [geoError, setGeoError] = useState('');
   const [timeMode, setTimeMode] = useState('now'); // 'now' | 'dep' | 'arr'
   const [plannedDateTime, setPlannedDateTime] = useState(() => getCurrentLocalDateTimeInput());
-  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'fastest' | 'cheapest' | 'accessible'
+  const [filterMode, setFilterMode] = useState('fastest'); // 'fastest' | 'cheapest' | 'accessible'
   const [excludedModes, setExcludedModes] = useState([]); // e.g. ['scooter', 'uber']
   const [maxWalkMeters, setMaxWalkMeters] = useState(350); // 150m – 1500m
   const [delayMinutes, setDelayMinutes] = useState(20); // Frei eingebbare Verspätung/Wartezeit in Min
@@ -95,6 +95,7 @@ export default function App() {
 
   const [bookingTarget, setBookingTarget] = useState(null);
   const [bookedTickets, setBookedTickets] = useState([]);
+  const tripsAbortRef = useRef(null);
 
   const disruptionActive = activeTab === 'disruption';
 
@@ -106,6 +107,13 @@ export default function App() {
       setSelectedRouteId(null);
       return;
     }
+
+    if (tripsAbortRef.current) {
+      tripsAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    tripsAbortRef.current = controller;
+
     setLoadingTrips(true);
     try {
       const params = new URLSearchParams({
@@ -132,7 +140,9 @@ export default function App() {
         params.set('toLng', String(toStop.coords[1]));
       }
 
-      const res = await fetch(`/api/trips?${params.toString()}`);
+      const res = await fetch(`/api/trips?${params.toString()}`, {
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
@@ -153,12 +163,15 @@ export default function App() {
       } else {
         throw new Error('Empty routes');
       }
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
       setRoutes(SCENARIOS[0].routes);
       setDisruption(SCENARIOS[0].disruption);
       setWalkOnlyInfo(null);
     } finally {
-      setLoadingTrips(false);
+      if (tripsAbortRef.current === controller) {
+        setLoadingTrips(false);
+      }
     }
   }, [fromStop, toStop, filterMode, excludedModes, maxWalkMeters, timeMode, plannedDateTime, activeTab]);
 
@@ -222,10 +235,18 @@ export default function App() {
     let list = [...routes];
     if (filterMode === 'accessible') {
       list = list.filter((r) => r.accessible);
-    } else if (filterMode === 'fastest') {
       list.sort((a, b) => a.durationMin - b.durationMin);
     } else if (filterMode === 'cheapest') {
-      list.sort((a, b) => a.priceEur - b.priceEur);
+      list.sort((a, b) => {
+        if (a.priceEur !== b.priceEur) return a.priceEur - b.priceEur;
+        return a.durationMin - b.durationMin;
+      });
+    } else {
+      // Standard: Schnellste zuerst, bei Gleichstand günstiger zuerst
+      list.sort((a, b) => {
+        if (a.durationMin !== b.durationMin) return a.durationMin - b.durationMin;
+        return a.priceEur - b.priceEur;
+      });
     }
     return list;
   }, [routes, filterMode]);
@@ -688,12 +709,10 @@ export default function App() {
                     <>
                       {/* Clean Filter Row */}
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {[
-                            { id: 'all', label: 'Alle' },
                             { id: 'fastest', label: 'Schnellste' },
                             { id: 'cheapest', label: 'Günstigste' },
-                            { id: 'accessible', label: 'Barrierearm' },
                           ].map((f) => (
                             <button
                               key={f.id}
@@ -708,6 +727,14 @@ export default function App() {
                               {f.label}
                             </button>
                           ))}
+                          <button
+                            type="button"
+                            disabled
+                            className="cursor-not-allowed rounded-md border border-neutral-200 bg-neutral-100 px-3 py-1.5 text-xs font-medium text-neutral-400"
+                            title="Barrierearme Routenplanung ist in Arbeit"
+                          >
+                            Barrierearm · Work in Progress
+                          </button>
                         </div>
 
                         <button

@@ -5,12 +5,12 @@ import {
   buildWalkOnlyResult,
 } from '../../server/providers/registry.js';
 
-function jsonResponse(payload, status = 200) {
+function jsonResponse(payload, status = 200, cacheSeconds = 0) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': cacheSeconds > 0 ? `public, max-age=${cacheSeconds}` : 'no-store',
     },
   });
 }
@@ -60,7 +60,7 @@ export async function onRequestGet(context) {
       }
 
       const stops = await PROVIDERS.vrn.searchStops(q, refCoords);
-      return jsonResponse({ query: q, stops });
+      return jsonResponse({ query: q, stops }, 200, 60);
     }
 
     // GET /api/reverse-geocode?lat=...&lng=...
@@ -199,7 +199,7 @@ export async function onRequestGet(context) {
           ? [lat, lng]
           : [49.4401, 7.7716];
       const data = await PROVIDERS.gbfs.getMapVehicles(center, 45);
-      return jsonResponse(data);
+      return jsonResponse(data, 200, 30);
     }
 
     // GET /api/trips?from=...&to=...&accessible=0|1&maxWalkMeters=350
