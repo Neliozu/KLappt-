@@ -253,21 +253,49 @@ function toIsoForTransitous(dateTimeStr) {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-export async function getRegionalTrainTrips(from, to, maxTrips = 3, options = {}) {
-  const { timeMode = 'now', dateTime = '' } = options;
+function mapTransitousLegMode(mode) {
+  if (mode === 'WALK') return 'walk';
+  if (mode === 'BUS' || mode === 'COACH' || mode === 'TROLLEYBUS') return 'bus';
+  if (mode === 'TRAM' || mode === 'SUBWAY') return 'tram';
+  if (RAIL_MODES.has(mode)) return 'train';
+  return 'bus';
+}
+
+function estimateTransitPrice(distKm, hasRail) {
+  if (!hasRail) {
+    if (distKm <= 2.2) return 2.1;
+    if (distKm <= 10) return 2.9;
+    if (distKm <= 22) return 4.6;
+    return 6.8;
+  }
+  return estimateRailPrice(distKm);
+}
+
+export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}) {
+  const { timeMode = 'now', dateTime = '', excludedModes = new Set() } = options;
   const fromCoords = from?.coords;
   const toCoords = to?.coords;
   if (!fromCoords || !toCoords) return [];
 
+  const allowBus = !excludedModes.has('bus');
+  const allowTrain = !excludedModes.has('train');
+  if (!allowBus && !allowTrain) return [];
+
   const distKm = haversineKm(fromCoords, toCoords);
-  // Skip regional rail query for ultra-short inner-city hops (< 1.5 km)
-  if (distKm < 1.5) return [];
+  // Only skip if ultra-short AND bus is excluded
+  if (!allowBus && distKm < 1.2) return [];
+
+  const requestedModes = [];
+  if (allowBus) requestedModes.push('BUS', 'TRAM', 'SUBWAY');
+  if (allowTrain) requestedModes.push('REGIONAL_RAIL', 'REGIONAL_FAST_RAIL', 'SUBURBAN', 'RAIL');
 
   const params = new URLSearchParams({
     fromPlace: `${fromCoords[0]},${fromCoords[1]}`,
     toPlace: `${toCoords[0]},${toCoords[1]}`,
-    transitModes: 'REGIONAL_RAIL,REGIONAL_FAST_RAIL,SUBURBAN,RAIL',
+    transitModes: requestedModes.join(','),
     numItineraries: String(maxTrips + 2),
+    maxPreTransitTime: '1200',
+    maxPostTransitTime: '1200',
   });
 
   if (timeMode !== 'now' && dateTime) {
@@ -278,15 +306,26 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 3, options = {}
     }
   }
 
-  const data = await fetchTransitous(`/plan?${params.toString()}`, 5500);
-  const itineraries = (data.itineraries || []).filter((it) =>
-    (it.legs || []).some((leg) => RAIL_MODES.has(leg.mode))
-  );
+  const data = await fetchTransitous(`/plan?${params.toString()}`, 6500);
+  const itineraries = (data.itineraries || []).filter((it) => {
+    const transitLegs = (it.legs || []).filter((leg) => leg.mode !== 'WALK');
+    if (transitLegs.length === 0) return false;
+    return transitLegs.every((leg) => {
+      const m = mapTransitousLegMode(leg.mode);
+      if (m === 'bus' || m === 'tram') return allowBus;
+      if (m === 'train') return allowTrain;
+      return true;
+    });
+  });
 
   return itineraries.slice(0, maxTrips).map((it, idx) => {
     const legs = it.legs || [];
-    const railLegs = legs.filter((l) => RAIL_MODES.has(l.mode));
-    const transfers = Math.max(0, railLegs.length - 1);
+    const transitLegs = legs.filter((l) => l.mode !== 'WALK');
+    const railLegs = transitLegs.filter((l) => RAIL_MODES.has(l.mode));
+    const hasRail = railLegs.length > 0;
+    const hasBus = transitLegs.some((l) => mapTransitousLegMode(l.mode) === 'bus');
+    const hasLongDistance = transitLegs.some((l) => l.mode === 'LONG_DISTANCE');
+    const transfers = Math.max(0, transitLegs.length - 1);
     const durationMin = Math.max(1, Math.round((it.duration || 600) / 60));
 
     const maxDelayMin = legs.reduce((max, l) => {
@@ -295,9 +334,19 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 3, options = {}
       return Math.max(max, d1, d2);
     }, 0);
 
-    const isRealtime = railLegs.some((l) => l.realTime);
-    const lineNames = railLegs.map((l) => l.routeShortName || 'Zug').filter(Boolean);
-    const providers = [...new Set(railLegs.map((l) => l.agencyName || 'DB Regio'))];
+    const isRealtime = transitLegs.some((l) => l.realTime);
+    const lineNames = transitLegs
+      .map((l) => {
+        const shortName = l.routeShortName || l.displayName || '';
+        const m = mapTransitousLegMode(l.mode);
+        if (!shortName) return m === 'train' ? 'Zug' : 'Bus';
+        if (m === 'bus' && /^\d+[a-z]?$/i.test(shortName)) return `Bus ${shortName}`;
+        return shortName;
+      })
+      .filter(Boolean);
+    const providers = [
+      ...new Set(transitLegs.map((l) => l.agencyName || (hasRail ? 'DB Regio' : 'ÖPNV'))),
+    ];
 
     const alerts = [];
     const path = [];
@@ -325,48 +374,57 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 3, options = {}
     });
 
     const steps = legs.map((leg) => {
-      const isWalk = leg.mode === 'WALK';
+      const mode = mapTransitousLegMode(leg.mode);
+      const isWalk = mode === 'walk';
       const legMin = Math.max(1, Math.round((leg.duration || 60) / 60));
       const legDelay = calcDelayMin(leg.scheduledStartTime, leg.startTime);
       const depClock = formatClock(leg.startTime);
       const trackNote = leg.from?.track ? ` (Gl. ${leg.from.track})` : '';
+      const rawLine = leg.routeShortName || leg.displayName || (mode === 'train' ? 'Regionalzug' : 'Bus');
+      const lineTitle = mode === 'bus' && /^\d+[a-z]?$/i.test(rawLine) ? `Bus ${rawLine}` : rawLine;
 
       return {
-        mode: isWalk ? 'walk' : 'train',
+        mode,
         label: isWalk
           ? `${legMin} Min zu Fuß bis ${leg.to?.name === 'END' ? to.shortName || 'Ziel' : leg.to?.name}`
-          : `${leg.routeShortName || 'Regionalzug'} ab ${depClock}${trackNote} → ${leg.to?.name}`,
-        provider: isWalk ? 'Fußweg' : leg.agencyName || 'DB Regio',
+          : `${lineTitle} ab ${depClock}${trackNote} → ${leg.to?.name}`,
+        provider: isWalk ? 'Fußweg' : leg.agencyName || (mode === 'train' ? 'DB Regio' : 'ÖPNV'),
         durationMin: legMin,
         delayMin: legDelay,
         priceEur: 0,
       };
     });
 
+    const priceEur = estimateTransitPrice(distKm, hasRail);
+    const kindLabel = hasRail && hasBus ? 'Bus & Bahn' : hasRail ? 'Nahverkehrszug' : 'Bus';
+
     return {
-      id: `rail-transitous-${idx}-${it.startTime || idx}`,
-      source: 'transitous-rail',
+      id: `transit-del-${idx}-${it.startTime || idx}`,
+      source: hasRail ? 'transitous-rail' : 'transitous-bus',
       category: 'fastest',
       badge:
         maxDelayMin > 2
-          ? `Nahverkehrszug · +${maxDelayMin} Min`
+          ? `${kindLabel} · +${maxDelayMin} Min`
           : isRealtime
-          ? 'Nahverkehrszug · Echtzeit'
-          : 'Nahverkehrszug (DELFI)',
-      name: `${lineNames.join(' + ')} (Regionalzug)`,
+          ? `${kindLabel} · Echtzeit`
+          : `${kindLabel} (DELFI)`,
+      name: lineNames.join(' + '),
       providers,
       durationMin,
-      priceEur: estimateRailPrice(distKm),
+      priceEur,
+      transitPriceEur: priceEur,
+      extraPriceEur: 0,
+      dticketCovered: !hasLongDistance,
       transfers,
       accessible: true,
-      co2Grams: Math.round(distKm * 28),
+      co2Grams: Math.round(distKm * (hasRail ? 28 : 34)),
       departure: `${formatClock(it.startTime)} → ${formatClock(it.endTime)}`,
       departureTs: it.startTime ? Date.parse(it.startTime) : Date.now(),
       delayMin: maxDelayMin,
       isRealtime,
       isPublicTransit: true,
       alerts,
-      color: maxDelayMin >= 5 ? '#f59e0b' : '#dc2626',
+      color: maxDelayMin >= 5 ? '#f59e0b' : hasRail && !hasBus ? '#dc2626' : '#2563eb',
       steps,
       path: path.length >= 2 ? path : [fromCoords, toCoords],
     };

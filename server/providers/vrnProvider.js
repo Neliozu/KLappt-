@@ -2,7 +2,7 @@ const VRN_BASE = 'https://trias.vrn.de/vrn';
 const stopSearchCache = new Map();
 const STOP_CACHE_TTL_MS = 60_000;
 
-async function fetchVrnJson(url, timeoutMs = 4500) {
+async function fetchVrnJson(url, timeoutMs = 7000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -55,14 +55,34 @@ function formatClock(iso) {
 }
 
 function mapProductToMode(product) {
-  const cls = product?.class;
+  const cls = Number(product?.class);
   const name = (product?.name || '').toLowerCase();
   if (cls === 100 || cls === 99 || name.includes('fuß') || name.includes('walk')) return 'walk';
-  if (cls === 0 || cls === 1 || cls === 2 || cls === 3 || name.includes('bahn') || name.includes('zug') || name.includes('re') || name.includes('rb') || name.includes('ice')) {
+  // EFA product classes: 5=Bus, 6=Regionalbus, 7=Schnellbus, 10=AST/Rufbus
+  if (cls === 5 || cls === 6 || cls === 7 || cls === 10 || name.includes('bus')) return 'bus';
+  // 4 = Straßenbahn / Tram
+  if (cls === 4 || name.includes('tram') || name.includes('straßenbahn')) return 'tram';
+  // 0=Zug/Fernverkehr, 1=S-Bahn, 2=U-Bahn, 3=Stadtbahn/Regionalzug, 13/14=Regional-/Nahverkehrszug
+  if (
+    cls === 0 ||
+    cls === 1 ||
+    cls === 2 ||
+    cls === 3 ||
+    cls === 13 ||
+    cls === 14 ||
+    name.includes('bahn') ||
+    name.includes('zug') ||
+    /\b(re|rb|ire|ice|ic|ec)\b/.test(name)
+  ) {
     return 'train';
   }
-  if (cls === 4 || name.includes('tram') || name.includes('straßenbahn')) return 'tram';
   return 'bus';
+}
+
+function isLongDistanceVrnLeg(leg) {
+  const cls = Number(leg?.transportation?.product?.class);
+  const name = (leg?.transportation?.name || leg?.transportation?.disassembledName || '').toLowerCase();
+  return cls === 0 && /\b(ice|ic|ec|tgv|rj|flx)\b/.test(name);
 }
 
 function haversineKm(c1, c2) {
@@ -255,7 +275,9 @@ export async function getVrnTrips(originId, destId, options = {}) {
   const { itdDate, itdTime } =
     timeMode === 'now' || !dateTime ? formatBerlinDateTime() : parseDateTimeToVrn(dateTime);
 
-  const maxWalkMin = Math.max(2, Math.ceil(maxWalkMeters / 75));
+  // VRN immer mit ausreichend Gehzeit-Puffer abfragen (min. 15 Min),
+  // damit Bus/Bahn-Verbindungen zuverlässig gefunden und ggf. als Intermodal-Kette optimiert werden können.
+  const vrnMaxWalkMin = Math.max(15, Math.ceil(maxWalkMeters / 60));
   const isCoordId = (v) => /:WGS84\[/.test(v || '');
 
   const params = new URLSearchParams({
@@ -270,9 +292,9 @@ export async function getVrnTrips(originId, destId, options = {}) {
     useRealtime: '1',
     locationServerActive: '1',
     coordOutputFormat: 'WGS84[dd.ddddd]',
-    calcNumberOfTrips: String(count),
+    calcNumberOfTrips: String(Math.max(count, 6)),
     trITMOT: '100',
-    trITMOTvalue100: String(maxWalkMin),
+    trITMOTvalue100: String(vrnMaxWalkMin),
   });
 
   if (accessible) {
@@ -296,7 +318,7 @@ export async function getVrnTrips(originId, destId, options = {}) {
     params.set('exclMOT_14', '1');
   }
 
-  const data = await fetchVrnJson(`${VRN_BASE}/XML_TRIP_REQUEST2?${params.toString()}`, 4500);
+  const data = await fetchVrnJson(`${VRN_BASE}/XML_TRIP_REQUEST2?${params.toString()}`, 7000);
 
   const journeys = (data.journeys || []).map((journey, jIdx) => {
     const legs = journey.legs || [];
@@ -385,6 +407,8 @@ export async function getVrnTrips(originId, destId, options = {}) {
       };
     });
 
+    const hasLongDistance = transitLegs.some((leg) => isLongDistanceVrnLeg(leg));
+
     return {
       id: `vrn-live-${jIdx}-${depPlanned || jIdx}`,
       source: 'vrn-live',
@@ -399,6 +423,9 @@ export async function getVrnTrips(originId, destId, options = {}) {
       providers: providers.length > 0 ? providers : ['VRN'],
       durationMin,
       priceEur,
+      transitPriceEur: priceEur,
+      extraPriceEur: 0,
+      dticketCovered: !hasLongDistance,
       transfers,
       accessible: accessible || transitLegs.every((l) => mapProductToMode(l.transportation?.product) !== 'train'),
       co2Grams: Math.round(distanceKm * 32),

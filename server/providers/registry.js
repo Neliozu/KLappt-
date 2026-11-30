@@ -315,3 +315,90 @@ export function buildMultimodalComplements(
 
   return { extraRoutes, disruption };
 }
+
+function normalizeLineFingerprint(name = '') {
+  return String(name)
+    .toLowerCase()
+    .replace(/\b(bus|linie|regionalzug|s-bahn|stadtbus|regionalbus|expressbus)\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Führt VRN- und Transitous-ÖPNV-Verbindungen dedupliziert zusammen
+ * (bevorzugt VRN bei identischer Abfahrt wegen lokaler SWK-Echtzeit).
+ */
+export function mergeTransitJourneys(vrnJourneys = [], transitousJourneys = []) {
+  const merged = [];
+  const seen = new Set();
+
+  for (const j of [...vrnJourneys, ...transitousJourneys]) {
+    const depBucket = j.departureTs ? Math.round(j.departureTs / 120000) : 0; // 2-Min-Fenster
+    const lineKey = normalizeLineFingerprint(j.name);
+    const key = `${lineKey}|${depBucket}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(j);
+  }
+
+  return merged;
+}
+
+/**
+ * Filtert Routen nach maxWalkMeters, ohne jemals alle Bus-/Bahn-Verbindungen
+ * wegen Uber/Scooter (0 Min Fußweg) stumm auszublenden.
+ */
+export function finalizeTripRoutes(
+  { intermodalChains = [], transitJourneys = [], extraRoutes = [] },
+  maxWalkMeters,
+  timeMode,
+  dateTime
+) {
+  const maxWalkMinAllowed = Math.max(2, Math.ceil(maxWalkMeters / 75));
+
+  const getMaxWalkLegMin = (r) =>
+    (r.steps || [])
+      .filter((s) => s.mode === 'walk')
+      .reduce((max, s) => Math.max(max, Number(s.durationMin) || 0), 0);
+
+  const getTotalWalkMin = (r) =>
+    (r.steps || [])
+      .filter((s) => s.mode === 'walk')
+      .reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0);
+
+  // 1) ÖPNV-Verbindungen: zuerst strikt im Gehzeit-Limit (pro Fußweg-Abschnitt),
+  //    falls weniger als 3 passen, die besten ÖPNV-Verbindungen trotzdem behalten!
+  const transitWithin = transitJourneys.filter((r) => getMaxWalkLegMin(r) <= maxWalkMinAllowed);
+  let selectedTransit;
+  if (transitWithin.length >= 3) {
+    selectedTransit = transitWithin;
+  } else {
+    const fallbackPool = [...transitJourneys]
+      .sort((a, b) => {
+        const wA = getTotalWalkMin(a);
+        const wB = getTotalWalkMin(b);
+        if (wA !== wB) return wA - wB;
+        return a.durationMin - b.durationMin;
+      })
+      .slice(0, 4);
+    const ids = new Set(transitWithin.map((r) => r.id));
+    selectedTransit = [...transitWithin, ...fallbackPool.filter((r) => !ids.has(r.id))];
+  }
+
+  // 2) Extra-Routen (GBFS, Uber) nach Gehzeit filtern, falls welche im Limit liegen
+  const extraWithin = extraRoutes.filter((r) => getMaxWalkLegMin(r) <= maxWalkMinAllowed + 1);
+  const selectedExtra = extraWithin.length > 0 ? extraWithin : extraRoutes;
+
+  const rawAll = applyTimeWindowLabel(
+    [...intermodalChains, ...selectedTransit, ...selectedExtra],
+    timeMode,
+    dateTime
+  );
+
+  return rawAll.sort((a, b) => {
+    const depA = a.departureTs ?? Date.now();
+    const depB = b.departureTs ?? Date.now();
+    if (depA !== depB) return depA - depB;
+    return a.durationMin - b.durationMin;
+  });
+}

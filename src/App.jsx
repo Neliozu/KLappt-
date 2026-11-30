@@ -76,6 +76,13 @@ export default function App() {
   const [timeMode, setTimeMode] = useState('now'); // 'now' | 'dep' | 'arr'
   const [plannedDateTime, setPlannedDateTime] = useState(() => getCurrentLocalDateTimeInput());
   const [filterMode, setFilterMode] = useState('fastest'); // 'fastest' | 'cheapest' | 'accessible'
+  const [hasDeutschlandticket, setHasDeutschlandticket] = useState(() => {
+    try {
+      return localStorage.getItem('klappt_dticket') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [excludedModes, setExcludedModes] = useState([]); // e.g. ['scooter', 'uber']
   const [maxWalkMeters, setMaxWalkMeters] = useState(350); // 150m – 1500m
   const [delayMinutes, setDelayMinutes] = useState(20); // Frei eingebbare Verspätung/Wartezeit in Min
@@ -182,6 +189,14 @@ export default function App() {
   };
 
   useEffect(() => {
+    try {
+      localStorage.setItem('klappt_dticket', hasDeutschlandticket ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [hasDeutschlandticket]);
+
+  useEffect(() => {
     document.documentElement.classList.toggle('easy-mode', easyMode);
     return () => document.documentElement.classList.remove('easy-mode');
   }, [easyMode]);
@@ -232,7 +247,32 @@ export default function App() {
   );
 
   const visibleRoutes = useMemo(() => {
-    let list = [...routes];
+    let list = routes.map((r) => {
+      if (!hasDeutschlandticket || !r.isPublicTransit || r.dticketCovered === false) {
+        return r;
+      }
+      if (r.source === 'intermodal-chain') {
+        const extra =
+          typeof r.extraPriceEur === 'number'
+            ? r.extraPriceEur
+            : Math.max(0, Number((r.priceEur - (r.transitPriceEur || 0)).toFixed(2)));
+        return {
+          ...r,
+          originalPriceEur: r.priceEur,
+          priceEur: Number(extra.toFixed(2)),
+          dticketApplied: true,
+          dticketLabel: 'ÖPNV inkl. D-Ticket',
+        };
+      }
+      return {
+        ...r,
+        originalPriceEur: r.priceEur,
+        priceEur: 0,
+        dticketApplied: true,
+        dticketLabel: 'Deutschlandticket',
+      };
+    });
+
     if (filterMode === 'accessible') {
       list = list.filter((r) => r.accessible);
       list.sort((a, b) => a.durationMin - b.durationMin);
@@ -249,7 +289,7 @@ export default function App() {
       });
     }
     return list;
-  }, [routes, filterMode]);
+  }, [routes, filterMode, hasDeutschlandticket]);
 
   const adjustedDisruption = useMemo(() => {
     if (!disruption) return null;
@@ -748,6 +788,43 @@ export default function App() {
                         </button>
                       </div>
 
+                      {/* Deutschlandticket Toggle */}
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-[#d7e2ee] bg-white px-3 py-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Ticket
+                            className={`h-4 w-4 shrink-0 ${
+                              hasDeutschlandticket ? 'text-emerald-600' : 'text-[#6989ab]'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#042449]">
+                              Deutschlandticket
+                            </div>
+                            <div className="truncate text-[11px] text-[#6989ab]">
+                              {hasDeutschlandticket
+                                ? 'Aktiv · Nahverkehr (Bus & Regionalbahn) 0,00 €'
+                                : 'Nahverkehr kostenlos in Preis & Sortierung einrechnen'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={hasDeutschlandticket}
+                          onClick={() => setHasDeutschlandticket((v) => !v)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition ${
+                            hasDeutschlandticket ? 'bg-emerald-600' : 'bg-[#cbd8e6]'
+                          }`}
+                          title="Deutschlandticket umschalten"
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                              hasDeutschlandticket ? 'translate-x-4' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
                       {/* Walkability Threshold Control (150m – 1.5km) */}
                       <div className="mt-3 border-t border-[#d7e2ee] pt-2.5">
                         <div className="flex items-center justify-between text-xs">
@@ -1076,9 +1153,16 @@ export default function App() {
                                   <span className="text-sm font-semibold text-neutral-900">
                                     {route.durationMin} Min
                                   </span>
-                                  <span className="text-sm font-semibold text-neutral-900">
-                                    {route.priceDisclaimer ? 'ca. ' : ''}
-                                    {route.priceEur.toFixed(2).replace('.', ',')} €
+                                  <span className="flex items-baseline gap-1.5 text-sm font-semibold text-neutral-900">
+                                    {route.dticketApplied && route.originalPriceEur > route.priceEur && (
+                                      <span className="text-[11px] font-normal text-neutral-400 line-through">
+                                        {route.originalPriceEur.toFixed(2).replace('.', ',')} €
+                                      </span>
+                                    )}
+                                    <span className={route.dticketApplied ? 'text-emerald-700' : ''}>
+                                      {route.priceDisclaimer ? 'ca. ' : ''}
+                                      {route.priceEur.toFixed(2).replace('.', ',')} €
+                                    </span>
                                   </span>
                                 </div>
                               </div>
@@ -1149,6 +1233,11 @@ export default function App() {
                                   {route.source === 'intermodal-chain' && (
                                     <span className="mr-1.5 rounded bg-teal-50 px-1.5 py-0.5 font-medium text-teal-800">
                                       Mobilitätskette
+                                    </span>
+                                  )}
+                                  {route.dticketApplied && (
+                                    <span className="mr-1.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-800">
+                                      {route.dticketLabel || 'D-Ticket'}
                                     </span>
                                   )}
                                   {route.providers.join(' · ')}

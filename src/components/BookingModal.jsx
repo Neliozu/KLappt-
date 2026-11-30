@@ -12,7 +12,9 @@ export default function BookingModal({ item, scenario, onClose, onConfirmBooking
   const isShared = item.type === 'shared-ride';
   const priceText =
     item.priceEur === 0
-      ? '0,00 € (im VRN-Ticket enthalten)'
+      ? item.dticketApplied
+        ? '0,00 € (im Deutschlandticket enthalten)'
+        : '0,00 € (im VRN-Ticket enthalten)'
       : `${item.priceEur.toFixed(2).replace('.', ',')} €`;
 
   const handleBook = () => {

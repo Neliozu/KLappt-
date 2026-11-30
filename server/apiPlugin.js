@@ -3,6 +3,8 @@ import {
   applyTimeWindowLabel,
   buildMultimodalComplements,
   buildWalkOnlyResult,
+  finalizeTripRoutes,
+  mergeTransitJourneys,
 } from './providers/registry.js';
 
 function haversineMeters(c1, c2) {
@@ -290,8 +292,14 @@ export function mobilityApiPlugin() {
                 initialFrom.coords && initialTo.coords
                   ? PROVIDERS.gbfs.getRoutes(initialFrom, initialTo, maxWalkMeters, excludedModes)
                   : Promise.resolve(null),
-                !excludedModes.has('train') && initialFrom.coords && initialTo.coords
-                  ? PROVIDERS.trains.getTrips(initialFrom, initialTo, 2, { timeMode, dateTime })
+                !(excludedModes.has('bus') && excludedModes.has('train')) &&
+                initialFrom.coords &&
+                initialTo.coords
+                  ? PROVIDERS.trains.getTrips(initialFrom, initialTo, 4, {
+                      timeMode,
+                      dateTime,
+                      excludedModes,
+                    })
                   : Promise.resolve([]),
               ]);
 
@@ -345,16 +353,16 @@ export function mobilityApiPlugin() {
                 : PROVIDERS.gbfs
                     .getRoutes(fromObj, toObj, maxWalkMeters, excludedModes)
                     .catch(() => null),
-              excludedModes.has('train')
+              excludedModes.has('bus') && excludedModes.has('train')
                 ? Promise.resolve([])
                 : initialTrains.length > 0 || (initialFrom.coords && initialTo.coords)
                 ? Promise.resolve(initialTrains)
                 : PROVIDERS.trains
-                    .getTrips(fromObj, toObj, 2, { timeMode, dateTime })
+                    .getTrips(fromObj, toObj, 4, { timeMode, dateTime, excludedModes })
                     .catch(() => []),
             ]);
 
-            const combinedTransit = [...vrnResult.journeys, ...trainRoutes];
+            const combinedTransit = mergeTransitJourneys(vrnResult.journeys, trainRoutes);
 
             // Intermodale Mobilitätsketten (Dott / VRNnextbike + Bus/Zug) falls Vor-/Nachlauf > maxWalkMeters
             const intermodalChains = await PROVIDERS.gbfs
@@ -370,28 +378,11 @@ export function mobilityApiPlugin() {
               excludedModes
             );
 
-            // Strikte Laufdistanz-Prüfung: Routen mit Fußweg > maxWalkMeters ausblenden, sofern gültige Alternativen existieren
-            const maxWalkMinAllowed = Math.max(2, Math.ceil(maxWalkMeters / 75));
-            const rawAllRoutes = applyTimeWindowLabel(
-              [...intermodalChains, ...vrnResult.journeys, ...trainRoutes, ...extraRoutes],
+            const finalRoutes = finalizeTripRoutes(
+              { intermodalChains, transitJourneys: combinedTransit, extraRoutes },
+              maxWalkMeters,
               timeMode,
               dateTime
-            );
-
-            const withinWalkLimit = rawAllRoutes.filter((r) => {
-              const walkMinSum = (r.steps || [])
-                .filter((s) => s.mode === 'walk')
-                .reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0);
-              return walkMinSum <= maxWalkMinAllowed;
-            });
-
-            const finalRoutes = (withinWalkLimit.length > 0 ? withinWalkLimit : rawAllRoutes).sort(
-              (a, b) => {
-                const depA = a.departureTs ?? Date.now();
-                const depB = b.departureTs ?? Date.now();
-                if (depA !== depB) return depA - depB;
-                return a.durationMin - b.durationMin;
-              }
             );
 
             return sendJson(res, 200, {

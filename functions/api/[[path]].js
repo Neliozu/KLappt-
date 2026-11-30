@@ -3,6 +3,8 @@ import {
   applyTimeWindowLabel,
   buildMultimodalComplements,
   buildWalkOnlyResult,
+  finalizeTripRoutes,
+  mergeTransitJourneys,
 } from '../../server/providers/registry.js';
 
 function jsonResponse(payload, status = 200, cacheSeconds = 0) {
@@ -286,8 +288,14 @@ export async function onRequestGet(context) {
           initialFrom.coords && initialTo.coords
             ? PROVIDERS.gbfs.getRoutes(initialFrom, initialTo, maxWalkMeters, excludedModes)
             : Promise.resolve(null),
-          !excludedModes.has('train') && initialFrom.coords && initialTo.coords
-            ? PROVIDERS.trains.getTrips(initialFrom, initialTo, 2, { timeMode, dateTime })
+          !(excludedModes.has('bus') && excludedModes.has('train')) &&
+          initialFrom.coords &&
+          initialTo.coords
+            ? PROVIDERS.trains.getTrips(initialFrom, initialTo, 4, {
+                timeMode,
+                dateTime,
+                excludedModes,
+              })
             : Promise.resolve([]),
         ]);
 
@@ -340,16 +348,16 @@ export async function onRequestGet(context) {
           : PROVIDERS.gbfs
               .getRoutes(fromObj, toObj, maxWalkMeters, excludedModes)
               .catch(() => null),
-        excludedModes.has('train')
+        excludedModes.has('bus') && excludedModes.has('train')
           ? Promise.resolve([])
           : initialTrains.length > 0 || (initialFrom.coords && initialTo.coords)
           ? Promise.resolve(initialTrains)
           : PROVIDERS.trains
-              .getTrips(fromObj, toObj, 2, { timeMode, dateTime })
+              .getTrips(fromObj, toObj, 4, { timeMode, dateTime, excludedModes })
               .catch(() => []),
       ]);
 
-      const combinedTransit = [...vrnResult.journeys, ...trainRoutes];
+      const combinedTransit = mergeTransitJourneys(vrnResult.journeys, trainRoutes);
       const intermodalChains = await PROVIDERS.gbfs
         .buildIntermodalChains(combinedTransit, fromObj, toObj, maxWalkMeters, excludedModes)
         .catch(() => []);
@@ -363,27 +371,11 @@ export async function onRequestGet(context) {
         excludedModes
       );
 
-      const maxWalkMinAllowed = Math.max(2, Math.ceil(maxWalkMeters / 75));
-      const rawAllRoutes = applyTimeWindowLabel(
-        [...intermodalChains, ...vrnResult.journeys, ...trainRoutes, ...extraRoutes],
+      const finalRoutes = finalizeTripRoutes(
+        { intermodalChains, transitJourneys: combinedTransit, extraRoutes },
+        maxWalkMeters,
         timeMode,
         dateTime
-      );
-
-      const withinWalkLimit = rawAllRoutes.filter((r) => {
-        const walkMinSum = (r.steps || [])
-          .filter((s) => s.mode === 'walk')
-          .reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0);
-        return walkMinSum <= maxWalkMinAllowed;
-      });
-
-      const finalRoutes = (withinWalkLimit.length > 0 ? withinWalkLimit : rawAllRoutes).sort(
-        (a, b) => {
-          const depA = a.departureTs ?? Date.now();
-          const depB = b.departureTs ?? Date.now();
-          if (depA !== depB) return depA - depB;
-          return a.durationMin - b.durationMin;
-        }
       );
 
       return jsonResponse({

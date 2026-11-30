@@ -719,7 +719,9 @@ export async function buildIntermodalChains(
     if (addedProviders.length > 0) {
       const uniqueAdded = [...new Set(addedProviders)];
       const newDuration = Math.max(3, route.durationMin - timeSaved);
-      const newPrice = Number((route.priceEur + extraPrice).toFixed(2));
+      const baseTransitPrice =
+        typeof route.transitPriceEur === 'number' ? route.transitPriceEur : route.priceEur;
+      const newPrice = Number((baseTransitPrice + extraPrice).toFixed(2));
 
       chains.push({
         ...route,
@@ -731,6 +733,9 @@ export async function buildIntermodalChains(
         providers: [...new Set([...route.providers, ...uniqueAdded])],
         durationMin: newDuration,
         priceEur: newPrice,
+        transitPriceEur: baseTransitPrice,
+        extraPriceEur: Number(extraPrice.toFixed(2)),
+        dticketCovered: route.dticketCovered !== false,
         accessible: false,
         color: '#0f766e',
         departure: `${route.departure} · Fußweg ≤ ${maxWalkMeters} m`,
