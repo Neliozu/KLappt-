@@ -270,7 +270,7 @@ export function mobilityApiPlugin() {
             if (initialFrom.coords && initialTo.coords) {
               const estWalkDistM = haversineMeters(initialFrom.coords, initialTo.coords) * 1.18;
               if (estWalkDistM <= maxWalkMeters) {
-                const walkOnly = buildWalkOnlyResult(
+                const walkOnly = await buildWalkOnlyResult(
                   initialFrom,
                   initialTo,
                   estWalkDistM,
@@ -285,6 +285,12 @@ export function mobilityApiPlugin() {
                   routes: applyTimeWindowLabel(walkOnly.routes, timeMode, dateTime),
                 });
               }
+            }
+
+            const effectiveExcludedModes = new Set(excludedModes);
+            if (accessible) {
+              effectiveExcludedModes.add('scooter');
+              effectiveExcludedModes.add('bike');
             }
 
             const [vrnRes, initialUberRes, initialGbfsRes, initialTrainsRes] =
@@ -303,7 +309,7 @@ export function mobilityApiPlugin() {
                   ? PROVIDERS.uber.getEstimate(initialFrom, initialTo)
                   : Promise.resolve(null),
                 initialFrom.coords && initialTo.coords
-                  ? PROVIDERS.gbfs.getRoutes(initialFrom, initialTo, maxWalkMeters, excludedModes)
+                  ? PROVIDERS.gbfs.getRoutes(initialFrom, initialTo, maxWalkMeters, effectiveExcludedModes)
                   : Promise.resolve(null),
                 !(excludedModes.has('bus') && excludedModes.has('train')) &&
                 initialFrom.coords &&
@@ -312,6 +318,7 @@ export function mobilityApiPlugin() {
                       timeMode,
                       dateTime,
                       excludedModes,
+                      accessible,
                     })
                   : Promise.resolve([]),
               ]);
@@ -340,7 +347,7 @@ export function mobilityApiPlugin() {
             // Zweiter Check falls Koordinaten erst aus VRN-Ergebnis kamen
             const resolvedWalkDistM = haversineMeters(fromObj.coords, toObj.coords) * 1.18;
             if (resolvedWalkDistM <= maxWalkMeters) {
-              const walkOnly = buildWalkOnlyResult(
+              const walkOnly = await buildWalkOnlyResult(
                 fromObj,
                 toObj,
                 resolvedWalkDistM,
@@ -365,14 +372,14 @@ export function mobilityApiPlugin() {
               initialGbfs
                 ? Promise.resolve(initialGbfs)
                 : PROVIDERS.gbfs
-                    .getRoutes(fromObj, toObj, maxWalkMeters, excludedModes)
+                    .getRoutes(fromObj, toObj, maxWalkMeters, effectiveExcludedModes)
                     .catch(() => null),
               excludedModes.has('bus') && excludedModes.has('train')
                 ? Promise.resolve([])
                 : initialTrains.length > 0 || (initialFrom.coords && initialTo.coords)
                 ? Promise.resolve(initialTrains)
                 : PROVIDERS.trains
-                    .getTrips(fromObj, toObj, 4, { timeMode, dateTime, excludedModes })
+                    .getTrips(fromObj, toObj, 4, { timeMode, dateTime, excludedModes, accessible })
                     .catch(() => []),
             ]);
 
@@ -380,7 +387,7 @@ export function mobilityApiPlugin() {
 
             // Intermodale Mobilitätsketten (Dott / VRNnextbike + Bus/Zug) falls Vor-/Nachlauf > maxWalkMeters
             const intermodalChains = await PROVIDERS.gbfs
-              .buildIntermodalChains(combinedTransit, fromObj, toObj, maxWalkMeters, excludedModes)
+              .buildIntermodalChains(combinedTransit, fromObj, toObj, maxWalkMeters, effectiveExcludedModes)
               .catch(() => []);
 
             const { extraRoutes, disruption } = buildMultimodalComplements(

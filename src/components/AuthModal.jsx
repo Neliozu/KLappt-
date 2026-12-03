@@ -3,6 +3,8 @@ import {
   Briefcase,
   Check,
   Home,
+  Info,
+  KeyRound,
   Loader2,
   LogOut,
   MapPin,
@@ -24,6 +26,8 @@ function translateAuthError(message = '') {
     return 'Diese E-Mail-Adresse ist bereits registriert. Bitte melde dich an.';
   if (m.includes('password should be at least'))
     return 'Das Passwort muss mindestens 6 Zeichen lang sein.';
+  if (m.includes('same password') || m.includes('different from the old password'))
+    return 'Das neue Passwort muss sich vom bisherigen unterscheiden.';
   if (m.includes('unable to validate email'))
     return 'Bitte gib eine gültige E-Mail-Adresse ein.';
   if (m.includes('rate limit') || m.includes('too many requests'))
@@ -41,6 +45,8 @@ export default function AuthModal({
   open,
   onClose,
   user,
+  recoveryMode = false,
+  onClearRecovery,
   displayName,
   onUpdateDisplayName,
   savedPlaces = [],
@@ -49,18 +55,27 @@ export default function AuthModal({
   onSelectSavedPlace,
   biasCoords = null,
 }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'reset'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [regName, setRegName] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [showStorageInfo, setShowStorageInfo] = useState(false);
 
   // Account management state
   const [editName, setEditName] = useState(displayName || '');
   const [savingName, setSavingName] = useState(false);
   const [nameSaved, setNameSaved] = useState(false);
+
+  // Password change / recovery state
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState('');
+  const [passwordErr, setPasswordErr] = useState('');
 
   // Add saved place state
   const [addingPlace, setAddingPlace] = useState(false);
@@ -78,8 +93,15 @@ export default function AuthModal({
       setError('');
       setInfo('');
       setNameSaved(false);
+      setPasswordErr('');
+      setPasswordMsg('');
+      setNewPassword('');
+      setConfirmPassword('');
+      if (recoveryMode) {
+        setShowChangePassword(true);
+      }
     }
-  }, [open, mode]);
+  }, [open, mode, recoveryMode]);
 
   if (!open) return null;
 
@@ -89,7 +111,18 @@ export default function AuthModal({
     setInfo('');
     setLoading(true);
     try {
-      if (mode === 'login') {
+      if (mode === 'reset') {
+        const redirectTo =
+          typeof window !== 'undefined' ? `${window.location.origin}/` : undefined;
+        const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo,
+        });
+        if (resetErr) throw resetErr;
+        setInfo(
+          'Falls ein Konto mit dieser E-Mail existiert, wurde ein Link zum Zurücksetzen des Passworts gesendet.'
+        );
+        setMode('login');
+      } else if (mode === 'login') {
         const { error: signInErr } = await supabase.auth.signInWithPassword({
           email: email.trim(),
           password,
@@ -126,10 +159,43 @@ export default function AuthModal({
     }
   };
 
+  const handleUpdatePassword = async (e) => {
+    e.preventDefault();
+    setPasswordErr('');
+    setPasswordMsg('');
+    if (newPassword.length < 6) {
+      setPasswordErr('Das neue Passwort muss mindestens 6 Zeichen lang sein.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordErr('Die beiden Passwörter stimmen nicht überein.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const { error: updErr } = await supabase.auth.updateUser({ password: newPassword });
+      if (updErr) throw updErr;
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordMsg('Passwort wurde erfolgreich aktualisiert.');
+      onClearRecovery?.();
+      setTimeout(() => {
+        setShowChangePassword(false);
+        setPasswordMsg('');
+      }, 1800);
+    } catch (err) {
+      setPasswordErr(translateAuthError(err?.message));
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
   const handleSignOut = async () => {
     setLoading(true);
     try {
       await supabase.auth.signOut();
+      onClearRecovery?.();
       onClose();
     } finally {
       setLoading(false);
@@ -179,15 +245,25 @@ export default function AuthModal({
         <div className="flex items-center justify-between border-b border-[#d7e2ee] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#042449] text-white">
-              <User className="h-4 w-4" />
+              {recoveryMode ? <KeyRound className="h-4 w-4" /> : <User className="h-4 w-4" />}
             </div>
             <div>
               <h3 className="text-base font-semibold text-[#042449]">
-                {user ? 'Mein KLappt-Konto' : mode === 'login' ? 'Anmelden' : 'Konto erstellen'}
+                {recoveryMode
+                  ? 'Neues Passwort festlegen'
+                  : user
+                  ? 'Mein KLappt-Konto'
+                  : mode === 'reset'
+                  ? 'Passwort zurücksetzen'
+                  : mode === 'login'
+                  ? 'Anmelden'
+                  : 'Konto erstellen'}
               </h3>
               <p className="text-[11px] text-[#6989ab]">
                 {user
                   ? user.email
+                  : mode === 'reset'
+                  ? 'Wir senden dir einen sicheren Link per E-Mail'
                   : 'Einstellungen, Favoriten, Tickets & Verlauf synchronisieren'}
               </p>
             </div>
@@ -202,33 +278,35 @@ export default function AuthModal({
           </button>
         </div>
 
-        {/* Logged Out: Login / Register Form */}
+        {/* Logged Out: Login / Register / Password Reset Form */}
         {!user ? (
           <div className="p-5">
-            <div className="mb-4 grid grid-cols-2 rounded-lg border border-[#d7e2ee] bg-[#f4f7fa] p-1">
-              <button
-                type="button"
-                onClick={() => setMode('login')}
-                className={`rounded-md py-1.5 text-xs font-semibold transition ${
-                  mode === 'login'
-                    ? 'bg-[#042449] text-white shadow-sm'
-                    : 'text-[#6989ab] hover:text-[#042449]'
-                }`}
-              >
-                Anmelden
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('register')}
-                className={`rounded-md py-1.5 text-xs font-semibold transition ${
-                  mode === 'register'
-                    ? 'bg-[#042449] text-white shadow-sm'
-                    : 'text-[#6989ab] hover:text-[#042449]'
-                }`}
-              >
-                Registrieren
-              </button>
-            </div>
+            {mode !== 'reset' && (
+              <div className="mb-4 grid grid-cols-2 rounded-lg border border-[#d7e2ee] bg-[#f4f7fa] p-1">
+                <button
+                  type="button"
+                  onClick={() => setMode('login')}
+                  className={`rounded-md py-1.5 text-xs font-semibold transition ${
+                    mode === 'login'
+                      ? 'bg-[#042449] text-white shadow-sm'
+                      : 'text-[#6989ab] hover:text-[#042449]'
+                  }`}
+                >
+                  Anmelden
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('register')}
+                  className={`rounded-md py-1.5 text-xs font-semibold transition ${
+                    mode === 'register'
+                      ? 'bg-[#042449] text-white shadow-sm'
+                      : 'text-[#6989ab] hover:text-[#042449]'
+                  }`}
+                >
+                  Registrieren
+                </button>
+              </div>
+            )}
 
             {error && (
               <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
@@ -273,19 +351,32 @@ export default function AuthModal({
                 />
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#042449]">Passwort</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mindestens 6 Zeichen"
-                  className="w-full rounded-lg border border-[#d7e2ee] bg-white px-3 py-2 text-sm text-[#042449] outline-none focus:border-[#042449]"
-                />
-              </div>
+              {mode !== 'reset' && (
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="block text-xs font-medium text-[#042449]">Passwort</label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => setMode('reset')}
+                        className="text-[11px] font-medium text-[#6989ab] hover:text-[#042449] hover:underline"
+                      >
+                        Passwort vergessen?
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Mindestens 6 Zeichen"
+                    className="w-full rounded-lg border border-[#d7e2ee] bg-white px-3 py-2 text-sm text-[#042449] outline-none focus:border-[#042449]"
+                  />
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -293,19 +384,55 @@ export default function AuthModal({
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#042449] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0a366b] disabled:opacity-50"
               >
                 {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{mode === 'login' ? 'Anmelden' : 'Kostenlos registrieren'}</span>
+                <span>
+                  {mode === 'reset'
+                    ? 'Reset-Link anfordern'
+                    : mode === 'login'
+                    ? 'Anmelden'
+                    : 'Kostenlos registrieren'}
+                </span>
               </button>
+
+              {mode === 'reset' && (
+                <button
+                  type="button"
+                  onClick={() => setMode('login')}
+                  className="w-full py-1 text-center text-xs font-medium text-[#6989ab] hover:text-[#042449]"
+                >
+                  Zurück zur Anmeldung
+                </button>
+              )}
             </form>
 
-            <div className="mt-4 rounded-lg border border-[#d7e2ee] bg-[#f4f7fa] p-3 text-[11px] leading-relaxed text-[#6989ab]">
-              <strong className="text-[#042449]">Was wird gespeichert?</strong> Deutschlandticket,
-              Laufbar-Grenze, Verkehrsmittel-Filter, Große Schrift, deine Favoriten-Orte (z. B.
-              Zuhause &amp; Uni), gebuchte Tickets sowie deine letzten Strecken.
-            </div>
+            {mode !== 'reset' && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowStorageInfo((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#6989ab] transition hover:text-[#042449]"
+                >
+                  <Info className="h-3.5 w-3.5 shrink-0" />
+                  <span>Was wird im Konto gespeichert?</span>
+                </button>
+                {showStorageInfo && (
+                  <div className="mt-2 rounded-lg border border-[#d7e2ee] bg-[#f4f7fa] p-3 text-[11px] leading-relaxed text-[#6989ab]">
+                    Deutschlandticket, Barrierearm-Modus, Laufbar-Grenze, Verkehrsmittel-Filter,
+                    Große Schrift, deine Favoriten-Orte, gebuchte Tickets, letzte Strecken und
+                    eigene Fahrgemeinschaften.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : (
-          /* Logged In: Account Overview & Saved Places */
+          /* Logged In: Account Overview, Saved Places & Password Change */
           <div className="space-y-5 p-5">
+            {recoveryMode && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                Bitte lege jetzt dein neues Passwort fest, um die Wiederherstellung abzuschließen.
+              </div>
+            )}
+
             {/* Display Name */}
             <form onSubmit={handleSaveName} className="space-y-2">
               <label className="block text-xs font-semibold text-[#042449]">
@@ -477,10 +604,79 @@ export default function AuthModal({
               )}
             </div>
 
+            {/* Password Change Section */}
+            <div className="border-t border-[#d7e2ee] pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-[#6989ab]" />
+                  <h4 className="text-xs font-semibold text-[#042449]">Passwort &amp; Sicherheit</h4>
+                </div>
+                {!recoveryMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowChangePassword((v) => !v);
+                      setPasswordErr('');
+                      setPasswordMsg('');
+                    }}
+                    className="text-xs font-medium text-[#6989ab] hover:text-[#042449] hover:underline"
+                  >
+                    {showChangePassword ? 'Abbrechen' : 'Passwort ändern'}
+                  </button>
+                )}
+              </div>
+
+              {showChangePassword && (
+                <form
+                  onSubmit={handleUpdatePassword}
+                  className="mt-2.5 space-y-2 rounded-lg border border-[#d7e2ee] bg-[#f4f7fa] p-3"
+                >
+                  {passwordErr && (
+                    <p className="rounded bg-red-50 px-2.5 py-1.5 text-[11px] text-red-800">
+                      {passwordErr}
+                    </p>
+                  )}
+                  {passwordMsg && (
+                    <p className="rounded bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
+                      {passwordMsg}
+                    </p>
+                  )}
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Neues Passwort (mind. 6 Zeichen)"
+                    className="w-full rounded-md border border-[#d7e2ee] bg-white px-2.5 py-1.5 text-xs text-[#042449] outline-none focus:border-[#042449]"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Neues Passwort wiederholen"
+                    className="w-full rounded-md border border-[#d7e2ee] bg-white px-2.5 py-1.5 text-xs text-[#042449] outline-none focus:border-[#042449]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingPassword}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-[#042449] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0a366b] disabled:opacity-50"
+                  >
+                    {savingPassword && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>Neues Passwort speichern</span>
+                  </button>
+                </form>
+              )}
+            </div>
+
             {/* Sync Info & Logout */}
             <div className="flex items-center justify-between gap-2 border-t border-[#d7e2ee] pt-4">
               <span className="text-[11px] text-emerald-700">
-                ● Einstellungen, Tickets &amp; Verlauf aktiv synchronisiert
+                ● Einstellungen, Tickets &amp; Gruppen aktiv synchronisiert
               </span>
               <button
                 type="button"

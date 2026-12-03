@@ -295,7 +295,12 @@ function estimateTransitPrice(distKm, hasRail) {
 }
 
 export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}) {
-  const { timeMode = 'now', dateTime = '', excludedModes = new Set() } = options;
+  const {
+    timeMode = 'now',
+    dateTime = '',
+    excludedModes = new Set(),
+    accessible = false,
+  } = options;
   const fromCoords = from?.coords;
   const toCoords = to?.coords;
   if (!fromCoords || !toCoords) return [];
@@ -320,6 +325,10 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}
     maxPreTransitTime: '1200',
     maxPostTransitTime: '1200',
   });
+
+  if (accessible) {
+    params.set('pedestrianProfile', 'WHEELCHAIR');
+  }
 
   if (timeMode !== 'now' && dateTime) {
     const iso = toIsoForTransitous(dateTime);
@@ -373,7 +382,7 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}
 
     const alerts = [];
     const path = [];
-    legs.forEach((leg) => {
+    const steps = legs.map((leg) => {
       if (
         leg.from?.track &&
         leg.from?.scheduledTrack &&
@@ -383,20 +392,30 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}
           `${leg.routeShortName || 'Zug'}: Gleiswechsel an ${leg.from.name} (Gleis ${leg.from.track} statt ${leg.from.scheduledTrack})`
         );
       }
+
+      const fromCoords =
+        typeof leg.from?.lat === 'number' && typeof leg.from?.lon === 'number'
+          ? [leg.from.lat, leg.from.lon]
+          : null;
+      const toCoords =
+        typeof leg.to?.lat === 'number' && typeof leg.to?.lon === 'number'
+          ? [leg.to.lat, leg.to.lon]
+          : null;
+
+      const legPath = [];
       if (leg.legGeometry?.points) {
         const decoded = decodePolyline(leg.legGeometry.points, 7);
         const step = decoded.length > 100 ? Math.ceil(decoded.length / 80) : 1;
         for (let i = 0; i < decoded.length; i += step) {
-          path.push(decoded[i]);
+          legPath.push(decoded[i]);
         }
-        if (decoded.length > 0) path.push(decoded[decoded.length - 1]);
+        if (decoded.length > 0) legPath.push(decoded[decoded.length - 1]);
       } else {
-        if (leg.from?.lat && leg.from?.lon) path.push([leg.from.lat, leg.from.lon]);
-        if (leg.to?.lat && leg.to?.lon) path.push([leg.to.lat, leg.to.lon]);
+        if (fromCoords) legPath.push(fromCoords);
+        if (toCoords) legPath.push(toCoords);
       }
-    });
+      if (legPath.length >= 2) path.push(...legPath);
 
-    const steps = legs.map((leg) => {
       const mode = mapTransitousLegMode(leg.mode);
       const isWalk = mode === 'walk';
       const legMin = Math.max(1, Math.round((leg.duration || 60) / 60));
@@ -415,14 +434,9 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}
         durationMin: legMin,
         delayMin: legDelay,
         priceEur: 0,
-        fromCoords:
-          typeof leg.from?.lat === 'number' && typeof leg.from?.lon === 'number'
-            ? [leg.from.lat, leg.from.lon]
-            : null,
-        toCoords:
-          typeof leg.to?.lat === 'number' && typeof leg.to?.lon === 'number'
-            ? [leg.to.lat, leg.to.lon]
-            : null,
+        fromCoords,
+        toCoords,
+        path: legPath,
       };
     });
 
@@ -448,6 +462,9 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}
       dticketCovered: !hasLongDistance,
       transfers,
       accessible: true,
+      accessibilityHints: accessible
+        ? ['Stufenarme Fußwege (Rollstuhl-Profil) · Einstiegshilfe am Bahnhof ggf. anmelden']
+        : [],
       co2Grams: Math.round(distKm * (hasRail ? 28 : 34)),
       departure: `${formatClock(it.startTime)} → ${formatClock(it.endTime)}`,
       departureTs: it.startTime ? Date.parse(it.startTime) : Date.now(),

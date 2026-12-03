@@ -47,7 +47,7 @@ Interaktive PWA für multimodale Mobilität in Kaiserslautern (Gewinnerprojekt 4
 ---
 
 ## Aktueller Stand & bekannte offene Ideen
-- **Erledigt:** Tür-zu-Tür-Routing (VRN + Transitous Bus/Bahn-Merge mit Deduplizierung & einheitlicher Tarifschätzung), intermodale Ketten (Scooter/Rad + ÖPNV), Deutschlandticket-Option (inkl. `0,00 €`-Berechnung, intermodalem Abzug & Sortierung), Live-Störungen, Echtzeit-Fahrgemeinschaften, Große Schrift & Vorlesen, **Nutzerkonten (Supabase Auth E-Mail/Passwort)** mit Sync für Einstellungen, Favoriten-Orte, Tickets & Suchverlauf.
+- **Erledigt:** Tür-zu-Tür-Routing (VRN + Transitous Bus/Bahn-Merge mit Deduplizierung & einheitlicher Tarifschätzung), intermodale Ketten (Scooter/Rad + ÖPNV), **Barrierearm-Modus** (stufenarme Wege, VRN-Niederflur-/Rollstuhl-Hinweise, Ausschluss von Scooter/Rad), Deutschlandticket-Option (inkl. `0,00 €`-Berechnung, intermodalem Abzug & Sortierung), Live-Störungen, Echtzeit-Fahrgemeinschaften (atomar via RPC, konto- & token-gebunden), Große Schrift & Vorlesen, **Nutzerkonten (Supabase Auth E-Mail/Passwort + Passwort-Reset/Änderung)** mit Sync für Einstellungen, Favoriten-Orte, Tickets & Suchverlauf.
 - **Work in Progress / Ideen:**
-  - *Barrierearm*-Filter (aktuell bewusst ausgegraut als „Work in Progress“ in `src/App.jsx`)
-  - Deutschlandweite GBFS-Sharing-Feeds statt nur KL-Bounding-Box
+  - Deutschlandweite / VRN-weite GBFS-Sharing-Feeds statt nur KL-Bounding-Box
+  - Pendler-Startbildschirm („Mein Weg“) & Karten-Upgrade (farbige Abschnitte, Klick-Start/Ziel)

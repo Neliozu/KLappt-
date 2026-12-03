@@ -1,4 +1,4 @@
-const OSRM_BASE = 'https://router.project-osrm.org/route/v1/driving';
+import { fetchStreetRoute } from './streetRouter.js';
 
 const DRIVER_WAIT_MIN = 5; // Pauschale 4–6 Min Wartezeit für Fahrer
 const BASE_FARE_EUR = 2.5;
@@ -41,34 +41,12 @@ export async function getUberEstimate(from, to) {
   let path = [fromCoords, toCoords];
   let routingSource = 'fallback';
 
-  try {
-    const url = `${OSRM_BASE}/${fromCoords[1]},${fromCoords[0]};${toCoords[1]},${toCoords[0]}?overview=full&geometries=geojson`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-
-    if (res.ok) {
-      const data = await res.json();
-      const route = data.routes?.[0];
-      if (route) {
-        distanceKm = Math.max(0.3, route.distance / 1000);
-        driveMin = Math.max(2, Math.round(route.duration / 60));
-        if (Array.isArray(route.geometry?.coordinates) && route.geometry.coordinates.length >= 2) {
-          const coords = route.geometry.coordinates;
-          const step = coords.length > 120 ? Math.ceil(coords.length / 90) : 1;
-          path = [];
-          for (let i = 0; i < coords.length; i += step) {
-            path.push([Number(coords[i][1]), Number(coords[i][0])]);
-          }
-          const last = coords[coords.length - 1];
-          path.push([Number(last[1]), Number(last[0])]);
-        }
-        routingSource = 'osrm';
-      }
-    }
-  } catch {
-    // Graceful fallback to Haversine estimate if OSRM is unreachable
+  const routed = await fetchStreetRoute('car', fromCoords, toCoords, 2800);
+  if (routed) {
+    distanceKm = Math.max(0.3, routed.distanceM / 1000);
+    driveMin = Math.max(2, Math.round(routed.durationSec / 60));
+    path = routed.path;
+    routingSource = routed.source || 'osrm';
   }
 
   const totalDurationMin = driveMin + DRIVER_WAIT_MIN;
@@ -107,6 +85,9 @@ export async function getUberEstimate(from, to) {
         provider: 'Uber',
         durationMin: DRIVER_WAIT_MIN,
         priceEur: 0,
+        fromCoords,
+        toCoords: fromCoords,
+        path: [],
       },
       {
         mode: 'car',
@@ -114,6 +95,9 @@ export async function getUberEstimate(from, to) {
         provider: 'Uber',
         durationMin: driveMin,
         priceEur,
+        fromCoords,
+        toCoords,
+        path,
       },
     ],
     path,

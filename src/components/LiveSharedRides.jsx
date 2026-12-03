@@ -22,6 +22,7 @@ export default function LiveSharedRides({
   estimatedTotalPrice = 12.0,
   lineNote = '',
   defaultDisplayName = '',
+  authUser = null,
 }) {
   const [rides, setRides] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -156,9 +157,11 @@ export default function LiveSharedRides({
     }
   };
 
-  const handleDeleteRide = async (rideId) => {
-    const token = ownTokens[rideId];
-    if (!token) return;
+  const handleDeleteRide = async (ride) => {
+    const rideId = ride.id;
+    const token = ownTokens[rideId] || null;
+    const isAccountOwner = Boolean(authUser?.id && ride.creator_user_id === authUser.id);
+    if (!token && !isAccountOwner) return;
     setDeletingId(rideId);
     setError('');
     try {
@@ -168,12 +171,14 @@ export default function LiveSharedRides({
       });
       if (delErr) throw delErr;
       if (ok) {
-        const nextTokens = { ...ownTokens };
-        delete nextTokens[rideId];
-        setOwnTokens(nextTokens);
-        try {
-          localStorage.setItem('kl_ride_tokens', JSON.stringify(nextTokens));
-        } catch {}
+        if (ownTokens[rideId]) {
+          const nextTokens = { ...ownTokens };
+          delete nextTokens[rideId];
+          setOwnTokens(nextTokens);
+          try {
+            localStorage.setItem('kl_ride_tokens', JSON.stringify(nextTokens));
+          } catch {}
+        }
         await loadRides();
       }
     } catch (err) {
@@ -347,7 +352,10 @@ export default function LiveSharedRides({
             const nextPerPerson =
               Number(ride.total_price_eur) / Math.min(ride.seats_total, ride.seats_taken + 1);
             const isFull = ride.seats_taken >= ride.seats_total || ride.status === 'full';
-            const alreadyJoined = joinedIds.includes(ride.id);
+            const isOwner = Boolean(
+              ownTokens[ride.id] || (authUser?.id && ride.creator_user_id === authUser.id)
+            );
+            const alreadyJoined = isOwner || joinedIds.includes(ride.id);
             const uberUrl = buildUberUrl(ride);
             const names = Array.isArray(ride.participants) ? ride.participants : [ride.host_name];
 
@@ -355,8 +363,15 @@ export default function LiveSharedRides({
               <div key={ride.id} className="px-4 py-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-neutral-900">
-                      {ride.from_name} → {ride.to_name}
+                    <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-neutral-900">
+                      <span>
+                        {ride.from_name} → {ride.to_name}
+                      </span>
+                      {isOwner && (
+                        <span className="rounded bg-[#eef3f8] px-1.5 py-0.5 text-[10px] font-semibold text-[#042449]">
+                          Deine Gruppe
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 text-xs text-neutral-600">{ride.meeting_point}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-neutral-500">
@@ -385,10 +400,10 @@ export default function LiveSharedRides({
                     {ride.line_note || ride.provider}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    {ownTokens[ride.id] && (
+                    {isOwner && (
                       <button
                         type="button"
-                        onClick={() => handleDeleteRide(ride.id)}
+                        onClick={() => handleDeleteRide(ride)}
                         disabled={deletingId === ride.id}
                         className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-[#d81920] transition hover:bg-red-50 disabled:opacity-50"
                         title="Eigene Anzeige löschen"

@@ -83,9 +83,18 @@ export function applyTimeWindowLabel(routes, timeMode, dateTime) {
   });
 }
 
-export function buildWalkOnlyResult(from, to, distanceMeters, maxWalkMeters) {
-  const walkMeters = Math.max(10, Math.round(distanceMeters));
-  const walkMin = Math.max(1, Math.round(walkMeters / 75));
+import { fetchStreetRoute } from './streetRouter.js';
+
+export async function buildWalkOnlyResult(from, to, distanceMeters, maxWalkMeters) {
+  const routed =
+    from?.coords && to?.coords ? await fetchStreetRoute('foot', from.coords, to.coords, 2000) : null;
+  const walkMeters = Math.max(10, Math.round(routed?.distanceM || distanceMeters));
+  const walkMin = Math.max(
+    1,
+    routed ? Math.round(routed.durationSec / 60) : Math.round(walkMeters / 75)
+  );
+  const walkPath =
+    routed?.path?.length >= 2 ? routed.path : [from.coords, to.coords].filter(Boolean);
   const distText =
     walkMeters >= 1000
       ? `${(walkMeters / 1000).toFixed(2).replace('.', ',')} km`
@@ -104,7 +113,7 @@ export function buildWalkOnlyResult(from, to, distanceMeters, maxWalkMeters) {
     accessible: true,
     co2Grams: 0,
     departure: `Direkt loslaufen · ${distText}`,
-    color: '#047857',
+    color: '#475569',
     isWalkOnly: true,
     steps: [
       {
@@ -113,9 +122,12 @@ export function buildWalkOnlyResult(from, to, distanceMeters, maxWalkMeters) {
         provider: 'Fußweg',
         durationMin: walkMin,
         priceEur: 0,
+        fromCoords: from.coords || null,
+        toCoords: to.coords || null,
+        path: walkPath,
       },
     ],
-    path: [from.coords, to.coords].filter(Boolean),
+    path: walkPath,
   };
 
   return {
@@ -176,7 +188,8 @@ export function buildMultimodalComplements(
   // Wenn echte OSRM-Pkw-Daten vorliegen, übernimmt stadtmobil exakt die reale Pkw-Fahrzeit & Straßenroute
   if (gbfsData?.routes?.length > 0) {
     const syncedGbfs = gbfsData.routes.map((r) => {
-      if (r.source === 'gbfs-3.0' && uberData?.driveMin && uberData?.distanceKm) {
+      const hasRealCarPath = (r.steps?.[1]?.path?.length || 0) > 2;
+      if (r.source === 'gbfs-3.0' && !hasRealCarPath && uberData?.driveMin && uberData?.distanceKm) {
         const walkStep = r.steps?.[0];
         const walkMin = walkStep?.durationMin || 2;
         const totalMin = walkMin + uberData.driveMin;
@@ -194,6 +207,7 @@ export function buildMultimodalComplements(
               label: `stadtmobil Carsharing (${distLabel} km via OSRM) bis ${to?.shortName || 'Ziel'}`,
               durationMin: uberData.driveMin,
               priceEur,
+              path: uberData.path?.length >= 2 ? uberData.path : r.steps[1]?.path,
             },
           ].filter(Boolean),
           path: uberData.path?.length >= 2 ? uberData.path : r.path,
@@ -244,6 +258,7 @@ export function buildMultimodalComplements(
               provider: 'Uber',
               durationMin: uberTotalMin,
               priceEur: sharedPrice,
+              path: directPath,
             },
           ],
           path: directPath,
@@ -271,6 +286,7 @@ export function buildMultimodalComplements(
               provider: 'Uber',
               durationMin: uberTotalMin,
               priceEur: uberPrice,
+              path: directPath,
             },
           ],
           path: directPath,
@@ -306,6 +322,7 @@ export function buildMultimodalComplements(
             provider: 'Taxi KL',
             durationMin: uberDriveMin + 4,
             priceEur: Number((4.2 + distKm * 2.3).toFixed(2)),
+            path: directPath,
           },
         ],
         path: directPath,

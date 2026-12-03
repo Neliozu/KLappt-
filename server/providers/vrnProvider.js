@@ -1,4 +1,5 @@
 import { estimateTransitFareEur } from './fareEstimator.js';
+import { fetchStreetRoute } from './streetRouter.js';
 
 const VRN_BASE = 'https://trias.vrn.de/vrn';
 const stopSearchCache = new Map();
@@ -301,7 +302,9 @@ export async function getVrnTrips(originId, destId, options = {}) {
 
   if (accessible) {
     params.set('wheelchair', 'on');
-    params.set('lowPlatformVhcl', 'on');
+    params.set('noSolidStairs', 'on');
+    params.set('noEscalators', 'on');
+    params.set('changeSpeed', 'slow');
   }
 
   // EFA / VRN MOT exclusion flags
@@ -322,136 +325,183 @@ export async function getVrnTrips(originId, destId, options = {}) {
 
   const data = await fetchVrnJson(`${VRN_BASE}/XML_TRIP_REQUEST2?${params.toString()}`, 7000);
 
-  const journeys = (data.journeys || []).map((journey, jIdx) => {
-    const legs = journey.legs || [];
-    const firstLeg = legs[0];
-    const lastLeg = legs[legs.length - 1];
+  const journeys = await Promise.all(
+    (data.journeys || []).map(async (journey, jIdx) => {
+      const legs = journey.legs || [];
+      const firstLeg = legs[0];
+      const lastLeg = legs[legs.length - 1];
 
-    const depPlanned = firstLeg?.origin?.departureTimePlanned;
-    const depEstimated = firstLeg?.origin?.departureTimeEstimated || depPlanned;
-    const arrPlanned = lastLeg?.destination?.arrivalTimePlanned;
-    const arrEstimated = lastLeg?.destination?.arrivalTimeEstimated || arrPlanned;
+      const depPlanned = firstLeg?.origin?.departureTimePlanned;
+      const depEstimated = firstLeg?.origin?.departureTimeEstimated || depPlanned;
+      const arrPlanned = lastLeg?.destination?.arrivalTimePlanned;
+      const arrEstimated = lastLeg?.destination?.arrivalTimeEstimated || arrPlanned;
 
-    const totalSeconds = legs.reduce((acc, leg) => acc + (Number(leg.duration) || 0), 0);
-    const clockDiffMin =
-      depEstimated && arrEstimated
-        ? Math.round((Date.parse(arrEstimated) - Date.parse(depEstimated)) / 60000)
-        : 0;
-    const durationMin = Math.max(1, clockDiffMin > 0 ? clockDiffMin : Math.round(totalSeconds / 60));
+      const totalSeconds = legs.reduce((acc, leg) => acc + (Number(leg.duration) || 0), 0);
+      const clockDiffMin =
+        depEstimated && arrEstimated
+          ? Math.round((Date.parse(arrEstimated) - Date.parse(depEstimated)) / 60000)
+          : 0;
+      const durationMin = Math.max(1, clockDiffMin > 0 ? clockDiffMin : Math.round(totalSeconds / 60));
 
-    const maxDelayMin = legs.reduce((max, leg) => {
-      const d1 = calcDelayMin(leg.origin?.departureTimePlanned, leg.origin?.departureTimeEstimated);
-      const d2 = calcDelayMin(leg.destination?.arrivalTimePlanned, leg.destination?.arrivalTimeEstimated);
-      return Math.max(max, d1, d2);
-    }, 0);
+      const maxDelayMin = legs.reduce((max, leg) => {
+        const d1 = calcDelayMin(leg.origin?.departureTimePlanned, leg.origin?.departureTimeEstimated);
+        const d2 = calcDelayMin(leg.destination?.arrivalTimePlanned, leg.destination?.arrivalTimeEstimated);
+        return Math.max(max, d1, d2);
+      }, 0);
 
-    const isRealtime = legs.some((leg) => leg.isRealtimeControlled);
-    const transitLegs = legs.filter((leg) => mapProductToMode(leg.transportation?.product) !== 'walk');
-    const transfers = Math.max(0, transitLegs.length - 1);
+      const isRealtime = legs.some((leg) => leg.isRealtimeControlled);
+      const transitLegs = legs.filter((leg) => mapProductToMode(leg.transportation?.product) !== 'walk');
+      const transfers = Math.max(0, transitLegs.length - 1);
 
-    const startCoord = firstLeg?.origin?.coord;
-    const endCoord = lastLeg?.destination?.coord;
-    const distanceKm = haversineKm(startCoord, endCoord);
-    const hasLongDistance = transitLegs.some((leg) => isLongDistanceVrnLeg(leg));
-    const priceEur = estimateTransitFareEur(distanceKm, hasLongDistance);
+      const startCoord = firstLeg?.origin?.coord;
+      const endCoord = lastLeg?.destination?.coord;
+      const distanceKm = haversineKm(startCoord, endCoord);
+      const hasLongDistance = transitLegs.some((leg) => isLongDistanceVrnLeg(leg));
+      const priceEur = estimateTransitFareEur(distanceKm, hasLongDistance);
 
-    const lineNames = transitLegs
-      .map((l) => l.transportation?.name || l.transportation?.disassembledName)
-      .filter(Boolean);
+      const lineNames = transitLegs
+        .map((l) => l.transportation?.name || l.transportation?.disassembledName)
+        .filter(Boolean);
 
-    const providers = [
-      ...new Set(
-        transitLegs
-          .map((l) => l.transportation?.operator?.name || 'VRN')
-          .filter(Boolean)
-      ),
-    ];
+      const providers = [
+        ...new Set(
+          transitLegs
+            .map((l) => l.transportation?.operator?.name || 'VRN')
+            .filter(Boolean)
+        ),
+      ];
 
-    const path = [];
-    legs.forEach((leg) => {
-      if (Array.isArray(leg.coords) && leg.coords.length > 0) {
-        // Downsample very dense polylines slightly for snappy rendering
-        const step = leg.coords.length > 120 ? Math.ceil(leg.coords.length / 80) : 1;
-        for (let i = 0; i < leg.coords.length; i += step) {
-          path.push([Number(leg.coords[i][0]), Number(leg.coords[i][1])]);
-        }
-        const lastPt = leg.coords[leg.coords.length - 1];
-        path.push([Number(lastPt[0]), Number(lastPt[1])]);
-      } else {
-        if (leg.origin?.coord) path.push([Number(leg.origin.coord[0]), Number(leg.origin.coord[1])]);
-        if (leg.destination?.coord) path.push([Number(leg.destination.coord[0]), Number(leg.destination.coord[1])]);
-      }
-    });
+      const alerts = legs
+        .flatMap((l) => (l.infos || []).map((i) => i.title || i.subtitle))
+        .filter(Boolean)
+        .slice(0, 3);
 
-    const alerts = legs
-      .flatMap((l) => (l.infos || []).map((i) => i.title || i.subtitle))
-      .filter(Boolean)
-      .slice(0, 3);
+      const accessibilityHints = [
+        ...new Set(
+          transitLegs.flatMap((l) => {
+            const out = [];
+            const attrs = l.transportation?.properties?.attributes || [];
+            if (l.properties?.PlanLowFloorVehicle === '1' || attrs.includes('PLAN_LOWFLOORVEHICLE')) {
+              out.push('Niederflurfahrzeug');
+            }
+            if (l.properties?.PlanWheelChairAccess === '1' || attrs.includes('PLAN_WHEELCHAIRACCESS')) {
+              out.push('Rollstuhlgerechter Einstieg');
+            }
+            for (const h of l.hints || []) {
+              const txt = String(h.content || h.infoText || '').trim();
+              if (/behindertengerecht|rollstuhl|niederflur|barrierefrei|rampe/i.test(txt)) {
+                out.push(txt);
+              }
+            }
+            return out;
+          })
+        ),
+      ].slice(0, 3);
 
-    const steps = legs.map((leg) => {
-      const mode = mapProductToMode(leg.transportation?.product);
-      const legDelay = calcDelayMin(
-        leg.origin?.departureTimePlanned,
-        leg.origin?.departureTimeEstimated
+      const hasVerifiedAccess = accessibilityHints.length > 0;
+      const isAccessibleJourney =
+        hasVerifiedAccess ||
+        accessible ||
+        transitLegs.every((l) => mapProductToMode(l.transportation?.product) !== 'train');
+
+      const path = [];
+      const steps = await Promise.all(
+        legs.map(async (leg) => {
+          const mode = mapProductToMode(leg.transportation?.product);
+          const legDelay = calcDelayMin(
+            leg.origin?.departureTimePlanned,
+            leg.origin?.departureTimeEstimated
+          );
+          const lineTitle = leg.transportation?.name || (mode === 'walk' ? 'Fußweg' : 'ÖPNV');
+          const toStop = leg.destination?.disassembledName || leg.destination?.name || '';
+          const fromTime = formatClock(
+            leg.origin?.departureTimeEstimated || leg.origin?.departureTimePlanned
+          );
+          const fromCoords =
+            Array.isArray(leg.origin?.coord) && leg.origin.coord.length >= 2
+              ? [Number(leg.origin.coord[0]), Number(leg.origin.coord[1])]
+              : null;
+          const toCoords =
+            Array.isArray(leg.destination?.coord) && leg.destination.coord.length >= 2
+              ? [Number(leg.destination.coord[0]), Number(leg.destination.coord[1])]
+              : null;
+
+          let legPath = [];
+          if (Array.isArray(leg.coords) && leg.coords.length >= 2) {
+            const step = leg.coords.length > 120 ? Math.ceil(leg.coords.length / 80) : 1;
+            for (let i = 0; i < leg.coords.length; i += step) {
+              legPath.push([Number(leg.coords[i][0]), Number(leg.coords[i][1])]);
+            }
+            const lastPt = leg.coords[leg.coords.length - 1];
+            legPath.push([Number(lastPt[0]), Number(lastPt[1])]);
+          } else if (fromCoords && toCoords) {
+            if (mode === 'walk' && haversineKm(fromCoords, toCoords) > 0.05) {
+              const routed = await fetchStreetRoute('foot', fromCoords, toCoords, 1800);
+              legPath = routed?.path?.length >= 2 ? routed.path : [fromCoords, toCoords];
+            } else {
+              legPath = [fromCoords, toCoords];
+            }
+          }
+
+          return {
+            mode,
+            label:
+              mode === 'walk'
+                ? `${Math.max(1, Math.round((leg.duration || 60) / 60))} Min zu Fuß bis ${toStop}`
+                : `${lineTitle} ab ${fromTime} → ${toStop}`,
+            provider: leg.transportation?.operator?.name || (mode === 'walk' ? 'Fußweg' : 'VRN'),
+            durationMin: Math.max(1, Math.round((leg.duration || 60) / 60)),
+            delayMin: legDelay,
+            priceEur: 0,
+            fromCoords,
+            toCoords,
+            path: legPath,
+          };
+        })
       );
-      const lineTitle = leg.transportation?.name || (mode === 'walk' ? 'Fußweg' : 'ÖPNV');
-      const toStop = leg.destination?.disassembledName || leg.destination?.name || '';
-      const fromTime = formatClock(leg.origin?.departureTimeEstimated || leg.origin?.departureTimePlanned);
-      return {
-        mode,
-        label:
-          mode === 'walk'
-            ? `${Math.max(1, Math.round((leg.duration || 60) / 60))} Min zu Fuß bis ${toStop}`
-            : `${lineTitle} ab ${fromTime} → ${toStop}`,
-        provider: leg.transportation?.operator?.name || (mode === 'walk' ? 'Fußweg' : 'VRN'),
-        durationMin: Math.max(1, Math.round((leg.duration || 60) / 60)),
-        delayMin: legDelay,
-        priceEur: 0,
-        fromCoords:
-          Array.isArray(leg.origin?.coord) && leg.origin.coord.length >= 2
-            ? [Number(leg.origin.coord[0]), Number(leg.origin.coord[1])]
-            : null,
-        toCoords:
-          Array.isArray(leg.destination?.coord) && leg.destination.coord.length >= 2
-            ? [Number(leg.destination.coord[0]), Number(leg.destination.coord[1])]
-            : null,
-      };
-    });
 
-    return {
-      id: `vrn-live-${jIdx}-${depPlanned || jIdx}`,
-      source: 'vrn-live',
-      category: jIdx === 0 ? 'fastest' : transfers === 0 ? 'comfortable' : 'cheapest',
-      badge:
-        maxDelayMin > 2
-          ? `VRN Live · +${maxDelayMin} Min`
-          : isRealtime
-          ? 'VRN Echtzeit · Pünktlich'
-          : 'VRN Fahrplan',
-      name: lineNames.length > 0 ? lineNames.join(' + ') : 'Fußweg / Direkt',
-      providers: providers.length > 0 ? providers : ['VRN'],
-      durationMin,
-      priceEur,
-      transitPriceEur: priceEur,
-      extraPriceEur: 0,
-      dticketCovered: !hasLongDistance,
-      transfers,
-      accessible: accessible || transitLegs.every((l) => mapProductToMode(l.transportation?.product) !== 'train'),
-      co2Grams: Math.round(distanceKm * 32),
-      departure: `${formatClock(depEstimated)} → ${formatClock(arrEstimated)}`,
-      departureTs: depEstimated ? Date.parse(depEstimated) : Date.now(),
-      departurePlanned: formatClock(depPlanned),
-      departureEstimated: formatClock(depEstimated),
-      arrivalEstimated: formatClock(arrEstimated),
-      delayMin: maxDelayMin,
-      isRealtime,
-      isPublicTransit: true,
-      alerts,
-      color: maxDelayMin >= 5 ? '#f59e0b' : '#2563eb',
-      steps,
-      path: path.length >= 2 ? path : [startCoord, endCoord].filter(Boolean),
-    };
-  });
+      for (const st of steps) {
+        if (st.path?.length >= 2) {
+          path.push(...st.path);
+        }
+      }
+
+      return {
+        id: `vrn-live-${jIdx}-${depPlanned || jIdx}`,
+        source: 'vrn-live',
+        category: jIdx === 0 ? 'fastest' : transfers === 0 ? 'comfortable' : 'cheapest',
+        badge:
+          maxDelayMin > 2
+            ? `VRN Live · +${maxDelayMin} Min`
+            : isRealtime
+            ? 'VRN Echtzeit · Pünktlich'
+            : 'VRN Fahrplan',
+        name: lineNames.length > 0 ? lineNames.join(' + ') : 'Fußweg / Direkt',
+        providers: providers.length > 0 ? providers : ['VRN'],
+        durationMin,
+        priceEur,
+        transitPriceEur: priceEur,
+        extraPriceEur: 0,
+        dticketCovered: !hasLongDistance,
+        transfers,
+        accessible: isAccessibleJourney,
+        accessibilityHints,
+        co2Grams: Math.round(distanceKm * 32),
+        departure: `${formatClock(depEstimated)} → ${formatClock(arrEstimated)}`,
+        departureTs: depEstimated ? Date.parse(depEstimated) : Date.now(),
+        departurePlanned: formatClock(depPlanned),
+        departureEstimated: formatClock(depEstimated),
+        arrivalEstimated: formatClock(arrEstimated),
+        delayMin: maxDelayMin,
+        isRealtime,
+        isPublicTransit: true,
+        alerts,
+        color: maxDelayMin >= 5 ? '#f59e0b' : '#2563eb',
+        steps,
+        path: path.length >= 2 ? path : [startCoord, endCoord].filter(Boolean),
+      };
+    })
+  );
 
   const filteredJourneys = journeys.filter((j) => {
     const steps = j.steps || [];

@@ -1,3 +1,5 @@
+import { fetchStreetRoute, flattenStepPaths } from './streetRouter.js';
+
 const GBFS_FEEDS = {
   vrnnextbike: 'https://gbfs.nextbike.net/maps/gbfs/v2/nextbike_vn/gbfs.json',
   dott_kl: 'https://gbfs.api.ridedott.com/public/v2/kaiserslautern/gbfs.json',
@@ -326,10 +328,33 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
       startStation.distM <= maxBikeWalkM &&
       endStation.distM <= maxBikeWalkM
     ) {
-      const walkStartMin = Math.max(1, Math.round(startStation.distM / 75));
-      const walkEndMin = Math.max(1, Math.round(endStation.distM / 75));
-      const rideDistM = Math.max(300, haversineMeters(startStation.coords, endStation.coords) * 1.22);
-      const rideMin = Math.max(3, Math.round((rideDistM / 1000 / 15) * 60));
+      const [walkStartRoute, bikeRoute, walkEndRoute] = await Promise.all([
+        fetchStreetRoute('foot', fromCoords, startStation.coords, 2000),
+        fetchStreetRoute('bike', startStation.coords, endStation.coords, 2200),
+        endStation.distM > 50
+          ? fetchStreetRoute('foot', endStation.coords, toCoords, 2000)
+          : Promise.resolve(null),
+      ]);
+
+      const walkStartDistM = walkStartRoute?.distanceM || Math.round(startStation.distM);
+      const walkEndDistM = walkEndRoute?.distanceM || Math.round(endStation.distM);
+      const walkStartMin = Math.max(
+        1,
+        walkStartRoute ? Math.round(walkStartRoute.durationSec / 60) : Math.round(walkStartDistM / 75)
+      );
+      const walkEndMin =
+        endStation.distM > 50
+          ? Math.max(
+              1,
+              walkEndRoute ? Math.round(walkEndRoute.durationSec / 60) : Math.round(walkEndDistM / 75)
+            )
+          : 0;
+      const rideDistM =
+        bikeRoute?.distanceM || Math.max(300, haversineMeters(startStation.coords, endStation.coords) * 1.22);
+      const rideMin = Math.max(
+        3,
+        bikeRoute ? Math.round(bikeRoute.durationSec / 60) : Math.round((rideDistM / 1000 / 15) * 60)
+      );
       const totalMin = walkStartMin + rideMin + walkEndMin;
       const priceEur = rideMin <= 30 ? 1.0 : 2.0;
       const distKmLabel = (rideDistM / 1000).toFixed(1).replace('.', ',');
@@ -337,10 +362,13 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
       const steps = [
         {
           mode: 'walk',
-          label: `${Math.round(startStation.distM)} m (${walkStartMin} Min) zu Station „${startStation.name}“ (${startStation.bikesAvailable} Räder frei)`,
+          label: `${Math.round(walkStartDistM)} m (${walkStartMin} Min) zu Station „${startStation.name}“ (${startStation.bikesAvailable} Räder frei)`,
           provider: 'Fußweg',
           durationMin: walkStartMin,
           priceEur: 0,
+          fromCoords,
+          toCoords: startStation.coords,
+          path: walkStartRoute?.path || [fromCoords, startStation.coords],
         },
         {
           mode: 'bike',
@@ -348,19 +376,25 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
           provider: 'VRNnextbike',
           durationMin: rideMin,
           priceEur,
+          fromCoords: startStation.coords,
+          toCoords: endStation.coords,
+          path: bikeRoute?.path || [startStation.coords, endStation.coords],
         },
       ];
       if (endStation.distM > 50) {
         steps.push({
           mode: 'walk',
-          label: `${Math.round(endStation.distM)} m (${walkEndMin} Min) bis ${to.shortName || 'Ziel'}`,
+          label: `${Math.round(walkEndDistM)} m (${walkEndMin} Min) bis ${to.shortName || 'Ziel'}`,
           provider: 'Fußweg',
           durationMin: walkEndMin,
           priceEur: 0,
+          fromCoords: endStation.coords,
+          toCoords,
+          path: walkEndRoute?.path || [endStation.coords, toCoords],
         });
       }
 
-      const path = [fromCoords, startStation.coords, endStation.coords, toCoords];
+      const path = flattenStepPaths(steps, [fromCoords, startStation.coords, endStation.coords, toCoords]);
 
       routes.push({
         id: `gbfs-nextbike-${startStation.stationId}`,
@@ -374,7 +408,7 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
         transfers: 0,
         accessible: false,
         co2Grams: 0,
-        departure: `${Math.round(startStation.distM)} m entfernt · sofort verfügbar`,
+        departure: `${Math.round(walkStartDistM)} m entfernt · sofort verfügbar`,
         departureTs: Date.now(),
         color: '#047857',
         steps,
@@ -390,7 +424,7 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
         durationMin: totalMin,
         priceEur,
         accessible: false,
-        pickupInfo: `${Math.round(startStation.distM)} m entfernt · ${startStation.bikesAvailable} Räder verfügbar`,
+        pickupInfo: `${Math.round(walkStartDistM)} m entfernt · ${startStation.bikesAvailable} Räder verfügbar`,
         color: '#047857',
         steps,
         path,
@@ -407,8 +441,20 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
       .sort((a, b) => a.distM - b.distM)[0];
 
     if (nearestScooter && nearestScooter.distM <= maxScooterWalkM) {
-      const walkMin = Math.max(1, Math.round(nearestScooter.distM / 75));
-      const rideDistM = Math.max(250, haversineMeters(nearestScooter.coords, toCoords) * 1.22);
+      const [walkToScooterRoute, scooterRideRoute] = await Promise.all([
+        fetchStreetRoute('foot', fromCoords, nearestScooter.coords, 2000),
+        fetchStreetRoute('bike', nearestScooter.coords, toCoords, 2200),
+      ]);
+
+      const walkDistM = walkToScooterRoute?.distanceM || Math.round(nearestScooter.distM);
+      const walkMin = Math.max(
+        1,
+        walkToScooterRoute ? Math.round(walkToScooterRoute.durationSec / 60) : Math.round(walkDistM / 75)
+      );
+      const rideDistM =
+        scooterRideRoute?.distanceM ||
+        Math.max(250, haversineMeters(nearestScooter.coords, toCoords) * 1.22);
+      // E-Scooter ~18 km/h Durchschnitt auf Radwegen/Straßen
       const rideMin = Math.max(2, Math.round((rideDistM / 1000 / 18) * 60));
       const totalMin = walkMin + rideMin;
       const priceEur = Number((1.0 + rideMin * 0.25).toFixed(2));
@@ -423,10 +469,13 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
       const steps = [
         {
           mode: 'walk',
-          label: `${Math.round(nearestScooter.distM)} m (${walkMin} Min) zum Dott E-Scooter (${batteryInfo})`,
+          label: `${Math.round(walkDistM)} m (${walkMin} Min) zum Dott E-Scooter (${batteryInfo})`,
           provider: 'Fußweg',
           durationMin: walkMin,
           priceEur: 0,
+          fromCoords,
+          toCoords: nearestScooter.coords,
+          path: walkToScooterRoute?.path || [fromCoords, nearestScooter.coords],
         },
         {
           mode: 'scooter',
@@ -434,17 +483,20 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
           provider: 'Dott',
           durationMin: rideMin,
           priceEur,
+          fromCoords: nearestScooter.coords,
+          toCoords,
+          path: scooterRideRoute?.path || [nearestScooter.coords, toCoords],
         },
       ];
 
-      const path = [fromCoords, nearestScooter.coords, toCoords];
+      const path = flattenStepPaths(steps, [fromCoords, nearestScooter.coords, toCoords]);
 
       routes.push({
         id: `gbfs-dott-${nearestScooter.bikeId.slice(0, 8)}`,
         source: 'gbfs-2.3',
         category: 'fastest',
         badge: `Dott · ${batteryInfo}`,
-        name: `Dott E-Scooter (${Math.round(nearestScooter.distM)} m entfernt)`,
+        name: `Dott E-Scooter (${Math.round(walkDistM)} m entfernt)`,
         providers: ['Dott'],
         durationMin: totalMin,
         priceEur,
@@ -453,7 +505,7 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
         co2Grams: 0,
         departure: `Sofort verfügbar (${batteryInfo}${rangeInfo})`,
         departureTs: Date.now(),
-        color: '#4f46e5',
+        color: '#6d28d9',
         steps,
         path,
       });
@@ -462,13 +514,13 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
         id: `gbfs-alt-dott-${nearestScooter.bikeId.slice(0, 8)}`,
         type: 'scooter',
         badge: `Dott · ${batteryInfo}`,
-        name: `Dott E-Scooter (${Math.round(nearestScooter.distM)} m entfernt)`,
+        name: `Dott E-Scooter (${Math.round(walkDistM)} m entfernt)`,
         provider: 'Dott',
         durationMin: totalMin,
         priceEur,
         accessible: false,
-        pickupInfo: `${Math.round(nearestScooter.distM)} m entfernt · ${batteryInfo}${rangeInfo}`,
-        color: '#4f46e5',
+        pickupInfo: `${Math.round(walkDistM)} m entfernt · ${batteryInfo}${rangeInfo}`,
+        color: '#6d28d9',
         steps,
         path,
       });
@@ -484,12 +536,24 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
 
     const maxCarWalkM = maxWalkMeters;
     if (carStation && carStation.distM <= maxCarWalkM) {
-      const walkMin = Math.max(1, Math.round(carStation.distM / 75));
-      const estDistKm = Math.max(0.8, (haversineMeters(carStation.coords, toCoords) * 1.25) / 1000);
-      // Realistische Pkw-Durchschnittsgeschwindigkeit (Stadt 35 km/h, Landstraße 60 km/h, Autobahn 110 km/h)
+      const [walkToCarRoute, carDriveRoute] = await Promise.all([
+        fetchStreetRoute('foot', fromCoords, carStation.coords, 2000),
+        fetchStreetRoute('car', carStation.coords, toCoords, 2200),
+      ]);
+
+      const walkDistM = walkToCarRoute?.distanceM || Math.round(carStation.distM);
+      const walkMin = Math.max(
+        1,
+        walkToCarRoute ? Math.round(walkToCarRoute.durationSec / 60) : Math.round(walkDistM / 75)
+      );
+      const estDistKm = carDriveRoute
+        ? Math.max(0.5, carDriveRoute.distanceM / 1000)
+        : Math.max(0.8, (haversineMeters(carStation.coords, toCoords) * 1.25) / 1000);
       const avgSpeedKmh = estDistKm <= 6 ? 35 : estDistKm <= 20 ? 60 : 110;
       const driveDistKm = estDistKm;
-      const driveMin = Math.max(3, Math.round((driveDistKm / avgSpeedKmh) * 60));
+      const driveMin = carDriveRoute
+        ? Math.max(3, Math.round(carDriveRoute.durationSec / 60))
+        : Math.max(3, Math.round((driveDistKm / avgSpeedKmh) * 60));
       const totalMin = walkMin + driveMin;
       const hours = Math.max(1, Math.ceil(totalMin / 60));
       const priceEur = Number((hours * 2.9 + driveDistKm * 0.29).toFixed(2));
@@ -498,10 +562,13 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
       const steps = [
         {
           mode: 'walk',
-          label: `${Math.round(carStation.distM)} m (${walkMin} Min) zu stadtmobil „${carStation.name}“ (${carStation.carsAvailable} frei)`,
+          label: `${Math.round(walkDistM)} m (${walkMin} Min) zu stadtmobil „${carStation.name}“ (${carStation.carsAvailable} frei)`,
           provider: 'Fußweg',
           durationMin: walkMin,
           priceEur: 0,
+          fromCoords,
+          toCoords: carStation.coords,
+          path: walkToCarRoute?.path || [fromCoords, carStation.coords],
         },
         {
           mode: 'car',
@@ -509,10 +576,13 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
           provider: 'stadtmobil Rhein-Neckar',
           durationMin: driveMin,
           priceEur,
+          fromCoords: carStation.coords,
+          toCoords,
+          path: carDriveRoute?.path || [carStation.coords, toCoords],
         },
       ];
 
-      const path = [fromCoords, carStation.coords, toCoords];
+      const path = flattenStepPaths(steps, [fromCoords, carStation.coords, toCoords]);
 
       routes.push({
         id: `gbfs-stadtmobil-${carStation.stationId}`,
@@ -526,7 +596,7 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
         transfers: 0,
         accessible: true,
         co2Grams: Math.round(driveDistKm * 110),
-        departure: `${Math.round(carStation.distM)} m entfernt · sofort verfügbar`,
+        departure: `${Math.round(walkDistM)} m entfernt · sofort verfügbar`,
         departureTs: Date.now(),
         color: '#be185d',
         steps,
@@ -542,7 +612,7 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
         durationMin: totalMin,
         priceEur,
         accessible: true,
-        pickupInfo: `${Math.round(carStation.distM)} m entfernt · ${carStation.carsAvailable} ${
+        pickupInfo: `${Math.round(walkDistM)} m entfernt · ${carStation.carsAvailable} ${
           carStation.carsAvailable === 1 ? 'Auto' : 'Autos'
         } live verfügbar`,
         color: '#be185d',
@@ -590,6 +660,9 @@ function findBestMicromobilityForLeg(
       priceEur,
       label: `Dott E-Scooter (${Math.round(scooter.walkM)} m, ${scooter.batteryPct ?? '?'} % Akku · ${(legDistM / 1000).toFixed(1).replace('.', ',')} km)`,
       vehicleCoords: scooter.coords,
+      dropoffCoords: legEndCoords,
+      walkMin,
+      rideMin,
     });
   }
 
@@ -610,16 +683,22 @@ function findBestMicromobilityForLeg(
         .sort((a, b) => a.walkM - b.walkM)[0];
 
   if (startSt && endSt && startSt.stationId !== endSt.stationId) {
-    const walkMin = Math.max(1, Math.round((startSt.walkM + endSt.walkM) / 75));
+    const walkStartMin = Math.max(1, Math.round(startSt.walkM / 75));
+    const walkEndMin = endSt.walkM > 40 ? Math.max(1, Math.round(endSt.walkM / 75)) : 0;
     const rideMin = Math.max(2, Math.round(((legDistM * 1.2) / 1000 / 15) * 60));
     options.push({
       mode: 'bike',
       provider: 'VRNnextbike',
       walkM: Math.round(startSt.walkM),
-      totalMin: walkMin + rideMin,
+      endWalkM: Math.round(endSt.walkM),
+      totalMin: walkStartMin + rideMin + walkEndMin,
       priceEur: 1.0,
       label: `VRNnextbike „${startSt.name}“ → „${endSt.name}“ (${startSt.bikesAvailable} Räder frei)`,
       vehicleCoords: startSt.coords,
+      dropoffCoords: endSt.coords,
+      walkMin: walkStartMin,
+      endWalkMin: walkEndMin,
+      rideMin,
     });
   }
 
@@ -661,66 +740,126 @@ export async function buildIntermodalChains(
 
     if (!needsFirstMile && !needsLastMile) continue;
 
-    const newSteps = [...steps];
+    let firstMileReplacement = null;
+    let lastMileReplacement = null;
     const addedProviders = [];
     let extraPrice = 0;
     let timeSaved = 0;
-    const path = [...(route.path || [])];
 
-    if (needsFirstMile && from?.coords && path.length >= 2) {
+    if (needsFirstMile && from?.coords) {
       const approxDistM = firstStep.durationMin * 75;
-      const legEnd = firstStep.toCoords || steps[1]?.fromCoords || path[Math.min(2, path.length - 1)];
-      const mm = findBestMicromobilityForLeg(
-        snap,
-        from.coords,
-        legEnd,
-        approxDistM,
-        maxWalkMeters,
-        excludedModes
-      );
-      if (mm && mm.totalMin < firstStep.durationMin) {
-        timeSaved += firstStep.durationMin - mm.totalMin;
-        extraPrice += mm.priceEur;
-        addedProviders.push(mm.provider);
-        newSteps[0] = {
-          mode: mm.mode,
-          label: `${mm.label} (ersetzt ${firstStep.durationMin} Min Fußweg)`,
-          provider: mm.provider,
-          durationMin: mm.totalMin,
-          priceEur: mm.priceEur,
-        };
+      const legEnd = firstStep.toCoords || steps[1]?.fromCoords || route.path?.[Math.min(2, (route.path?.length || 1) - 1)];
+      if (legEnd) {
+        const mm = findBestMicromobilityForLeg(
+          snap,
+          from.coords,
+          legEnd,
+          approxDistM,
+          maxWalkMeters,
+          excludedModes
+        );
+        if (mm && mm.totalMin < firstStep.durationMin) {
+          const [walkSeg, rideSeg] = await Promise.all([
+            mm.walkM > 35
+              ? fetchStreetRoute('foot', from.coords, mm.vehicleCoords, 1800)
+              : Promise.resolve(null),
+            fetchStreetRoute('bike', mm.vehicleCoords, mm.dropoffCoords || legEnd, 2000),
+          ]);
+
+          timeSaved += firstStep.durationMin - mm.totalMin;
+          extraPrice += mm.priceEur;
+          addedProviders.push(mm.provider);
+
+          const replacementSteps = [];
+          if (mm.walkM > 35) {
+            replacementSteps.push({
+              mode: 'walk',
+              label: `${mm.walkM} m (${mm.walkMin} Min) zu ${mm.provider}`,
+              provider: 'Fußweg',
+              durationMin: mm.walkMin,
+              priceEur: 0,
+              fromCoords: from.coords,
+              toCoords: mm.vehicleCoords,
+              path: walkSeg?.path || [from.coords, mm.vehicleCoords],
+            });
+          }
+          replacementSteps.push({
+            mode: mm.mode,
+            label: `${mm.label} (ersetzt ${firstStep.durationMin} Min Fußweg)`,
+            provider: mm.provider,
+            durationMin: mm.rideMin || mm.totalMin,
+            priceEur: mm.priceEur,
+            fromCoords: mm.vehicleCoords,
+            toCoords: mm.dropoffCoords || legEnd,
+            path: rideSeg?.path || [mm.vehicleCoords, mm.dropoffCoords || legEnd],
+          });
+          firstMileReplacement = replacementSteps;
+        }
       }
     }
 
-    if (needsLastMile && to?.coords && path.length >= 2) {
+    if (needsLastMile && to?.coords) {
       const approxDistM = lastStep.durationMin * 75;
       const legStart =
         lastStep.fromCoords ||
         steps[steps.length - 2]?.toCoords ||
-        path[Math.max(0, path.length - 3)];
-      const mm = findBestMicromobilityForLeg(
-        snap,
-        legStart,
-        to.coords,
-        approxDistM,
-        maxWalkMeters,
-        excludedModes
-      );
-      if (mm && mm.totalMin < lastStep.durationMin) {
-        timeSaved += lastStep.durationMin - mm.totalMin;
-        extraPrice += mm.priceEur;
-        addedProviders.push(mm.provider);
-        newSteps[newSteps.length - 1] = {
-          mode: mm.mode,
-          label: `${mm.label} (ersetzt ${lastStep.durationMin} Min Fußweg)`,
-          provider: mm.provider,
-          durationMin: mm.totalMin,
-          priceEur: mm.priceEur,
-        };
+        route.path?.[Math.max(0, (route.path?.length || 1) - 3)];
+      if (legStart) {
+        const mm = findBestMicromobilityForLeg(
+          snap,
+          legStart,
+          to.coords,
+          approxDistM,
+          maxWalkMeters,
+          excludedModes
+        );
+        if (mm && mm.totalMin < lastStep.durationMin) {
+          const [walkSeg, rideSeg] = await Promise.all([
+            mm.walkM > 35
+              ? fetchStreetRoute('foot', legStart, mm.vehicleCoords, 1800)
+              : Promise.resolve(null),
+            fetchStreetRoute('bike', mm.vehicleCoords, mm.dropoffCoords || to.coords, 2000),
+          ]);
+
+          timeSaved += lastStep.durationMin - mm.totalMin;
+          extraPrice += mm.priceEur;
+          addedProviders.push(mm.provider);
+
+          const replacementSteps = [];
+          if (mm.walkM > 35) {
+            replacementSteps.push({
+              mode: 'walk',
+              label: `${mm.walkM} m (${mm.walkMin} Min) zu ${mm.provider}`,
+              provider: 'Fußweg',
+              durationMin: mm.walkMin,
+              priceEur: 0,
+              fromCoords: legStart,
+              toCoords: mm.vehicleCoords,
+              path: walkSeg?.path || [legStart, mm.vehicleCoords],
+            });
+          }
+          replacementSteps.push({
+            mode: mm.mode,
+            label: `${mm.label} (ersetzt ${lastStep.durationMin} Min Fußweg)`,
+            provider: mm.provider,
+            durationMin: mm.rideMin || mm.totalMin,
+            priceEur: mm.priceEur,
+            fromCoords: mm.vehicleCoords,
+            toCoords: mm.dropoffCoords || to.coords,
+            path: rideSeg?.path || [mm.vehicleCoords, mm.dropoffCoords || to.coords],
+          });
+          lastMileReplacement = replacementSteps;
+        }
       }
     }
 
     if (addedProviders.length > 0) {
+      const newSteps = [
+        ...(firstMileReplacement || [steps[0]]),
+        ...steps.slice(1, steps.length - 1),
+        ...(lastMileReplacement || [steps[steps.length - 1]]),
+      ];
+      const path = flattenStepPaths(newSteps, route.path || []);
       const uniqueAdded = [...new Set(addedProviders)];
       const newDuration = Math.max(3, route.durationMin - timeSaved);
       const baseTransitPrice =

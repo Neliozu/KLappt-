@@ -28,6 +28,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
+import { getModeStyle } from './lib/modeStyles';
 import KLMap from './components/KLMap';
 import AuthModal from './components/AuthModal';
 import BookingModal from './components/BookingModal';
@@ -85,7 +86,14 @@ export default function App() {
   const [geoError, setGeoError] = useState('');
   const [timeMode, setTimeMode] = useState('now'); // 'now' | 'dep' | 'arr'
   const [plannedDateTime, setPlannedDateTime] = useState(() => getCurrentLocalDateTimeInput());
-  const [filterMode, setFilterMode] = useState('fastest'); // 'fastest' | 'cheapest' | 'accessible'
+  const [filterMode, setFilterMode] = useState('fastest'); // 'fastest' | 'cheapest'
+  const [accessibleOnly, setAccessibleOnly] = useState(() => {
+    try {
+      return localStorage.getItem('klappt_accessible') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [hasDeutschlandticket, setHasDeutschlandticket] = useState(() => {
     try {
       return localStorage.getItem('klappt_dticket') === '1';
@@ -119,6 +127,7 @@ export default function App() {
   // Auth & Synchronisierte Nutzerdaten (Supabase)
   const [authUser, setAuthUser] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
   const [profileHydrated, setProfileHydrated] = useState(false);
   const [displayName, setDisplayName] = useState(() => {
     try {
@@ -162,7 +171,7 @@ export default function App() {
         to: toStop.id,
         fromName: fromStop.shortName || fromStop.name,
         toName: toStop.shortName || toStop.name,
-        accessible: filterMode === 'accessible' ? '1' : '0',
+        accessible: accessibleOnly ? '1' : '0',
         maxWalkMeters: String(maxWalkMeters),
         timeMode,
       });
@@ -211,13 +220,21 @@ export default function App() {
         setLoadingTrips(false);
       }
     }
-  }, [fromStop, toStop, filterMode, excludedModes, maxWalkMeters, timeMode, plannedDateTime]);
+  }, [fromStop, toStop, accessibleOnly, excludedModes, maxWalkMeters, timeMode, plannedDateTime]);
 
   const toggleVehicleMode = (modeId) => {
     setExcludedModes((prev) =>
       prev.includes(modeId) ? prev.filter((m) => m !== modeId) : [...prev, modeId]
     );
   };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('klappt_accessible', accessibleOnly ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [accessibleOnly]);
 
   useEffect(() => {
     try {
@@ -275,6 +292,9 @@ export default function App() {
       if (typeof p.easy_mode === 'boolean') {
         setEasyMode(p.easy_mode);
       }
+      if (typeof p.accessible_mode === 'boolean') {
+        setAccessibleOnly(p.accessible_mode);
+      }
       if (typeof p.display_name === 'string') {
         setDisplayName(p.display_name);
         try {
@@ -294,6 +314,7 @@ export default function App() {
           user_id: user.id,
           display_name: initialName,
           has_deutschlandticket: localStorage.getItem('klappt_dticket') === '1',
+          accessible_mode: localStorage.getItem('klappt_accessible') === '1',
           max_walk_meters: 350,
           excluded_modes: [],
           easy_mode: false,
@@ -355,9 +376,13 @@ export default function App() {
       if (user) loadUserCloudData(user);
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       const user = session?.user || null;
       setAuthUser(user);
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true);
+        setAuthModalOpen(true);
+      }
       if (user) {
         loadUserCloudData(user);
       } else {
@@ -384,6 +409,7 @@ export default function App() {
             user_id: authUser.id,
             display_name: displayName,
             has_deutschlandticket: hasDeutschlandticket,
+            accessible_mode: accessibleOnly,
             max_walk_meters: maxWalkMeters,
             excluded_modes: excludedModes,
             easy_mode: easyMode,
@@ -394,7 +420,16 @@ export default function App() {
         .then(() => {});
     }, 350);
     return () => clearTimeout(timer);
-  }, [authUser, profileHydrated, displayName, hasDeutschlandticket, maxWalkMeters, excludedModes, easyMode]);
+  }, [
+    authUser,
+    profileHydrated,
+    displayName,
+    hasDeutschlandticket,
+    accessibleOnly,
+    maxWalkMeters,
+    excludedModes,
+    easyMode,
+  ]);
 
   // Letzte gesuchte Strecken speichern (lokal + Cloud bei Login)
   useEffect(() => {
@@ -518,23 +553,25 @@ export default function App() {
       };
     });
 
-    if (filterMode === 'accessible') {
+    if (accessibleOnly) {
       list = list.filter((r) => r.accessible);
-      list.sort((a, b) => a.durationMin - b.durationMin);
-    } else if (filterMode === 'cheapest') {
+    }
+
+    if (filterMode === 'cheapest') {
       list.sort((a, b) => {
         if (a.priceEur !== b.priceEur) return a.priceEur - b.priceEur;
         return a.durationMin - b.durationMin;
       });
     } else {
-      // Standard: Schnellste zuerst, bei Gleichstand günstiger zuerst
+      // Standard: Schnellste zuerst, bei Gleichstand weniger Umstiege / günstiger zuerst
       list.sort((a, b) => {
         if (a.durationMin !== b.durationMin) return a.durationMin - b.durationMin;
+        if (accessibleOnly && a.transfers !== b.transfers) return a.transfers - b.transfers;
         return a.priceEur - b.priceEur;
       });
     }
     return list;
-  }, [routes, filterMode, hasDeutschlandticket]);
+  }, [routes, filterMode, accessibleOnly, hasDeutschlandticket]);
 
   const adjustedDisruption = useMemo(() => {
     if (!disruption) return null;
@@ -563,11 +600,11 @@ export default function App() {
 
   const visibleAlternatives = useMemo(() => {
     const alts = adjustedDisruption?.alternatives || [];
-    if (filterMode === 'accessible') {
+    if (accessibleOnly) {
       return alts.filter((a) => a.accessible);
     }
     return alts;
-  }, [adjustedDisruption, filterMode]);
+  }, [adjustedDisruption, accessibleOnly]);
 
   const activeMapRoute = useMemo(() => {
     if (disruptionActive) {
@@ -1157,11 +1194,17 @@ export default function App() {
                           ))}
                           <button
                             type="button"
-                            disabled
-                            className="cursor-not-allowed rounded-md border border-neutral-200 bg-neutral-100 px-3 py-1.5 text-xs font-medium text-neutral-400"
-                            title="Barrierearme Routenplanung ist in Arbeit"
+                            onClick={() => setAccessibleOnly((v) => !v)}
+                            aria-pressed={accessibleOnly}
+                            className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                              accessibleOnly
+                                ? 'bg-sky-700 text-white shadow-sm'
+                                : 'border border-[#d7e2ee] bg-white text-[#042449] hover:bg-[#eef3f8]'
+                            }`}
+                            title="Barrierearme Routen bevorzugen (stufenarme Wege, Niederflur-Hinweise, ohne E-Scooter/Leihrad)"
                           >
-                            Barrierearm · Work in Progress
+                            <Accessibility className="h-3.5 w-3.5" />
+                            <span>Barrierearm</span>
                           </button>
                         </div>
 
@@ -1300,6 +1343,7 @@ export default function App() {
                       fromStop={fromStop}
                       toStop={toStop}
                       defaultDisplayName={displayName}
+                      authUser={authUser}
                       estimatedTotalPrice={
                         routes.find((r) => r.bookingType === 'deeplink')?.priceEur ||
                         adjustedDisruption?.alternatives?.find((a) => a.type === 'uber')?.priceEur ||
@@ -1522,6 +1566,15 @@ export default function App() {
                 ) : (
                   /* NORMAL ROUTE LIST */
                   <div>
+                    {accessibleOnly && (
+                      <div className="flex items-center gap-2 border-b border-sky-200 bg-sky-50/80 px-4 py-2 text-xs text-sky-900">
+                        <Accessibility className="h-3.5 w-3.5 shrink-0 text-sky-700" />
+                        <span>
+                          <strong>Barrierearm aktiv:</strong> Stufenarme Wege, ohne Treppen/Rolltreppen
+                          sowie ohne E-Scooter &amp; Leihrad.
+                        </span>
+                      </div>
+                    )}
                     {walkOnlyInfo && (
                       <div className="border-b border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-900">
                         Strecke ({walkOnlyInfo.distanceMeters} m) liegt innerhalb deiner
@@ -1637,30 +1690,68 @@ export default function App() {
                                 </div>
                               )}
 
-                              {/* Compact Step Timeline (shown when selected or single-step) */}
-                              <div className="mt-2.5 space-y-1.5 border-l-2 border-neutral-200 pl-3">
-                                {route.steps.map((st, idx) => (
-                                  <div
-                                    key={idx}
-                                    className="flex items-center justify-between gap-2 text-xs text-neutral-700"
-                                  >
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <ModeIcon
-                                        mode={st.mode}
-                                        className="h-3.5 w-3.5 shrink-0 text-neutral-500"
-                                      />
-                                      <span className="truncate">{st.label}</span>
-                                    </span>
-                                    <span className="tabular shrink-0 text-[11px] text-neutral-400">
-                                      {st.delayMin > 0 && (
-                                        <span className="mr-1 font-medium text-amber-700">
-                                          +{st.delayMin}m
-                                        </span>
-                                      )}
-                                      {st.durationMin} Min
-                                    </span>
+                              {accessibleOnly &&
+                                route.accessibilityHints &&
+                                route.accessibilityHints.length > 0 && (
+                                  <div className="mt-2 flex items-start gap-1.5 rounded-md border border-sky-200 bg-sky-50/80 px-2.5 py-1.5 text-[11px] text-sky-900">
+                                    <Accessibility className="mt-0.5 h-3 w-3 shrink-0 text-sky-700" />
+                                    <span>{route.accessibilityHints.join(' · ')}</span>
                                   </div>
-                                ))}
+                                )}
+
+                              {/* Kompakter Fahrzeugketten-Überblick bei mehreren Abschnitten */}
+                              {route.steps.length > 1 && (
+                                <div className="mt-2.5 flex flex-wrap items-center gap-1">
+                                  {route.steps.map((st, idx) => {
+                                    const ms = getModeStyle(st.mode, st.provider);
+                                    return (
+                                      <span key={idx} className="inline-flex items-center gap-1">
+                                        <span
+                                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${ms.bgClass}`}
+                                        >
+                                          <ModeIcon mode={st.mode} className="h-3 w-3 shrink-0" />
+                                          <span>{ms.label}</span>
+                                          <span className="tabular opacity-75">{st.durationMin}m</span>
+                                        </span>
+                                        {idx < route.steps.length - 1 && (
+                                          <span className="text-[10px] text-neutral-400">→</span>
+                                        )}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {/* Step Timeline mit farbigen Abschnitts-Indikatoren passend zur Karte */}
+                              <div className="mt-2.5 space-y-1.5 border-l-2 border-neutral-200 pl-3">
+                                {route.steps.map((st, idx) => {
+                                  const ms = getModeStyle(st.mode, st.provider);
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className="flex items-center justify-between gap-2 text-xs text-neutral-700"
+                                    >
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        <span
+                                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
+                                          style={{ backgroundColor: ms.color }}
+                                          title={ms.label}
+                                        >
+                                          <ModeIcon mode={st.mode} className="h-3 w-3" />
+                                        </span>
+                                        <span className="truncate">{st.label}</span>
+                                      </span>
+                                      <span className="tabular shrink-0 text-[11px] text-neutral-500">
+                                        {st.delayMin > 0 && (
+                                          <span className="mr-1 font-medium text-amber-700">
+                                            +{st.delayMin}m
+                                          </span>
+                                        )}
+                                        {st.durationMin} Min
+                                      </span>
+                                    </div>
+                                  );
+                                })}
                               </div>
 
                               {/* Action Footer */}
@@ -1782,7 +1873,11 @@ export default function App() {
           <KLMap
             scenario={currentScenario}
             activeRoute={activeMapRoute}
-            liveVehicles={liveVehicles.filter((v) => !excludedModes.includes(v.type))}
+            liveVehicles={liveVehicles.filter(
+              (v) =>
+                !excludedModes.includes(v.type) &&
+                (!accessibleOnly || (v.type !== 'bike' && v.type !== 'scooter'))
+            )}
             hasLiveVehiclesLoaded={hasLiveVehiclesLoaded}
             gbfsMeta={gbfsMeta}
             disruptionActive={disruptionActive}
@@ -1800,8 +1895,13 @@ export default function App() {
 
       <AuthModal
         open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setPasswordRecoveryMode(false);
+        }}
         user={authUser}
+        recoveryMode={passwordRecoveryMode}
+        onClearRecovery={() => setPasswordRecoveryMode(false)}
         displayName={displayName}
         onUpdateDisplayName={handleUpdateDisplayName}
         savedPlaces={savedPlaces}
