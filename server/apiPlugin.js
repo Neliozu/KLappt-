@@ -19,6 +19,28 @@ function haversineMeters(c1, c2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function isValidCoords(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+function clampString(value, maxLen = 120) {
+  return String(value || '').trim().slice(0, maxLen);
+}
+
+function clampInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
 function sendJson(res, status, payload, cacheSeconds = 0) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -54,11 +76,10 @@ export function mobilityApiPlugin() {
 
           // GET /api/stops?q=...&lat=...&lng=...
           if (pathname === '/api/stops') {
-            const q = searchParams.get('q') || '';
+            const q = clampString(searchParams.get('q'), 120);
             const lat = Number(searchParams.get('lat'));
             const lng = Number(searchParams.get('lng'));
-            const refCoords =
-              !Number.isNaN(lat) && !Number.isNaN(lng) && lat !== 0 ? [lat, lng] : undefined;
+            const refCoords = isValidCoords(lat, lng) ? [lat, lng] : undefined;
             const stops = await PROVIDERS.vrn.searchStops(q, refCoords);
             return sendJson(res, 200, { query: q, stops });
           }
@@ -67,8 +88,8 @@ export function mobilityApiPlugin() {
           if (pathname === '/api/reverse-geocode') {
             const lat = Number(searchParams.get('lat'));
             const lng = Number(searchParams.get('lng'));
-            if (Number.isNaN(lat) || Number.isNaN(lng)) {
-              return sendJson(res, 400, { error: 'lat and lng are required' });
+            if (!isValidCoords(lat, lng)) {
+              return sendJson(res, 400, { error: 'Valid lat and lng are required' });
             }
             try {
               const nomRes = await fetch(
@@ -99,9 +120,10 @@ export function mobilityApiPlugin() {
 
           // GET /api/departures?stopId=...&mode=all|trains
           if (pathname === '/api/departures') {
-            const stopId = searchParams.get('stopId') || '';
-            const mode = searchParams.get('mode') || 'all';
-            const limit = Number(searchParams.get('limit') || 16);
+            const stopId = clampString(searchParams.get('stopId'), 120);
+            const rawMode = clampString(searchParams.get('mode'), 20);
+            const mode = rawMode === 'trains' ? 'trains' : 'all';
+            const limit = clampInt(searchParams.get('limit') || 16, 16, 1, 50);
             if (!stopId) return sendJson(res, 400, { error: 'stopId is required' });
 
             if (mode === 'trains') {
@@ -202,31 +224,28 @@ export function mobilityApiPlugin() {
           if (pathname === '/api/gbfs/vehicles') {
             const lat = Number(searchParams.get('lat'));
             const lng = Number(searchParams.get('lng'));
-            const center =
-              !Number.isNaN(lat) && !Number.isNaN(lng) && lat !== 0
-                ? [lat, lng]
-                : [49.4401, 7.7716];
+            const center = isValidCoords(lat, lng) ? [lat, lng] : [49.4401, 7.7716];
             const data = await PROVIDERS.gbfs.getMapVehicles(center, 45);
             return sendJson(res, 200, data, 30);
           }
 
           // GET /api/trips?from=...&to=...&accessible=0|1&maxWalkMeters=350
           if (pathname === '/api/trips') {
-            const fromId = searchParams.get('from') || '';
-            const toId = searchParams.get('to') || '';
+            const fromId = clampString(searchParams.get('from'), 120);
+            const toId = clampString(searchParams.get('to'), 120);
             const accessible = searchParams.get('accessible') === '1';
-            const timeMode = searchParams.get('timeMode') || 'now'; // 'now' | 'dep' | 'arr'
-            const dateTime = searchParams.get('dateTime') || '';
+            const rawTimeMode = clampString(searchParams.get('timeMode'), 10);
+            const timeMode = rawTimeMode === 'dep' || rawTimeMode === 'arr' ? rawTimeMode : 'now';
+            const dateTime = clampString(searchParams.get('dateTime'), 32);
             const excludedModes = new Set(
-              (searchParams.get('exclude') || '')
+              clampString(searchParams.get('exclude'), 80)
                 .split(',')
                 .map((s) => s.trim().toLowerCase())
                 .filter(Boolean)
             );
-            const rawMaxWalk = Number(searchParams.get('maxWalkMeters') || 350);
-            const maxWalkMeters = Math.min(1500, Math.max(150, Number.isNaN(rawMaxWalk) ? 350 : rawMaxWalk));
-            const fromName = searchParams.get('fromName') || 'Start';
-            const toName = searchParams.get('toName') || 'Ziel';
+            const maxWalkMeters = clampInt(searchParams.get('maxWalkMeters') || 350, 350, 150, 1500);
+            const fromName = clampString(searchParams.get('fromName'), 120) || 'Start';
+            const toName = clampString(searchParams.get('toName'), 120) || 'Ziel';
             const fromLat = Number(searchParams.get('fromLat'));
             const fromLng = Number(searchParams.get('fromLng'));
             const toLat = Number(searchParams.get('toLat'));
@@ -239,18 +258,12 @@ export function mobilityApiPlugin() {
             const initialFrom = {
               id: fromId,
               shortName: fromName,
-              coords:
-                !Number.isNaN(fromLat) && !Number.isNaN(fromLng) && fromLat !== 0
-                  ? [fromLat, fromLng]
-                  : null,
+              coords: isValidCoords(fromLat, fromLng) ? [fromLat, fromLng] : null,
             };
             const initialTo = {
               id: toId,
               shortName: toName,
-              coords:
-                !Number.isNaN(toLat) && !Number.isNaN(toLng) && toLat !== 0
-                  ? [toLat, toLng]
-                  : null,
+              coords: isValidCoords(toLat, toLng) ? [toLat, toLng] : null,
             };
 
             // Strikte Laufbar-Regel: Ist die Strecke <= maxWalkMeters, wird NUR Laufen angezeigt
@@ -339,6 +352,7 @@ export function mobilityApiPlugin() {
                 from: fromObj,
                 to: toObj,
                 ...walkOnly,
+                routes: applyTimeWindowLabel(walkOnly.routes, timeMode, dateTime),
               });
             }
 
@@ -403,7 +417,6 @@ export function mobilityApiPlugin() {
           console.error('[ko-mobilitaet-api]', err);
           return sendJson(res, 502, {
             error: 'Live-API vorübergehend nicht erreichbar',
-            detail: err.message,
           });
         }
       });

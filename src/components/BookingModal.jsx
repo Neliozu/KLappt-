@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Lock, QrCode, X } from 'lucide-react';
 import { PAYMENT_METHODS } from '../data/klMobilityData';
 
@@ -7,8 +7,15 @@ export default function BookingModal({ item, scenario, onClose, onConfirmBooking
   const [step, setStep] = useState('checkout');
   const [bookingCode, setBookingCode] = useState('');
 
+  useEffect(() => {
+    setStep('checkout');
+    setBookingCode('');
+  }, [item?.id]);
+
   if (!item) return null;
 
+  const fromLabel = scenario?.from?.shortName || scenario?.from?.name || 'Start';
+  const toLabel = scenario?.to?.shortName || scenario?.to?.name || 'Ziel';
   const isShared = item.type === 'shared-ride';
   const priceText =
     item.priceEur === 0
@@ -24,9 +31,7 @@ export default function BookingModal({ item, scenario, onClose, onConfirmBooking
     onConfirmBooking({
       id: code,
       title: item.name,
-      routeLabel: `${scenario.from.shortName || scenario.from.name} → ${
-        scenario.to.shortName || scenario.to.name
-      }`,
+      routeLabel: `${fromLabel} → ${toLabel}`,
       provider: item.provider || item.providers?.join(' + '),
       priceEur: item.priceEur,
       durationMin: item.durationMin,
@@ -62,8 +67,7 @@ export default function BookingModal({ item, scenario, onClose, onConfirmBooking
             <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3.5 text-sm">
               <div className="flex items-center justify-between font-medium text-neutral-900">
                 <span className="truncate">
-                  {scenario.from.shortName || scenario.from.name} →{' '}
-                  {scenario.to.shortName || scenario.to.name}
+                  {fromLabel} → {toLabel}
                 </span>
                 <span className="tabular shrink-0 text-neutral-600">{item.durationMin} Min</span>
               </div>

@@ -1,3 +1,5 @@
+import { estimateTransitFareEur } from './fareEstimator.js';
+
 const TRANSITOUS_BASE = 'https://api.transitous.org/api/v1';
 const HEADERS = {
   'User-Agent': 'Ko-Mobilitaet-KL-Hackathon/1.0 (https://github.com/ko-mobilitaet-kl)',
@@ -203,7 +205,11 @@ export async function getRegionalTrainDisruptionsKL() {
       source: 'transitous-rail',
       line: st.routeShortName || st.displayName || 'Zug',
       destination: isArr
-        ? `Ankunft KL Hbf (aus Richtung ${st.headsign || 'Umgebung'})`
+        ? `Ankunft KL Hbf (${
+            st.headsign && !/kaiserslautern/i.test(st.headsign)
+              ? `weiter → ${st.headsign}`
+              : 'Endhalt KL Hbf'
+          })`
         : st.headsign || 'Unbekanntes Ziel',
       directionType: directionLabel,
       operator: st.agencyName || 'DB Regio',
@@ -246,11 +252,28 @@ export async function getRegionalTrainDisruptionsKL() {
 function toIsoForTransitous(dateTimeStr) {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(dateTimeStr || '');
   if (!m) return null;
-  // Local Europe/Berlin time (CET +01:00 in winter, CEST +02:00 Apr-Oct)
+  const year = Number(m[1]);
   const month = Number(m[2]);
-  const offset = month >= 4 && month <= 10 ? '+02:00' : '+01:00';
-  const d = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00${offset}`);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+
+  // Exakten Europe/Berlin-Offset (CET +01:00 / CEST +02:00) via Intl ermitteln
+  const utcGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Berlin',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(utcGuess);
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value || 0);
+  const berlinAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), 0);
+  const offsetMs = berlinAsUtc - utcGuess.getTime();
+  const exactUtc = new Date(Date.UTC(year, month - 1, day, hour, minute, 0) - offsetMs);
+  return Number.isNaN(exactUtc.getTime()) ? null : exactUtc.toISOString();
 }
 
 function mapTransitousLegMode(mode) {
@@ -392,10 +415,18 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}
         durationMin: legMin,
         delayMin: legDelay,
         priceEur: 0,
+        fromCoords:
+          typeof leg.from?.lat === 'number' && typeof leg.from?.lon === 'number'
+            ? [leg.from.lat, leg.from.lon]
+            : null,
+        toCoords:
+          typeof leg.to?.lat === 'number' && typeof leg.to?.lon === 'number'
+            ? [leg.to.lat, leg.to.lon]
+            : null,
       };
     });
 
-    const priceEur = estimateTransitPrice(distKm, hasRail);
+    const priceEur = estimateTransitFareEur(distKm, hasLongDistance);
     const kindLabel = hasRail && hasBus ? 'Bus & Bahn' : hasRail ? 'Nahverkehrszug' : 'Bus';
 
     return {

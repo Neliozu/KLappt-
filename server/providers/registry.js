@@ -319,7 +319,11 @@ export function buildMultimodalComplements(
 function normalizeLineFingerprint(name = '') {
   return String(name)
     .toLowerCase()
-    .replace(/\b(bus|linie|regionalzug|s-bahn|stadtbus|regionalbus|expressbus)\b/g, '')
+    .replace(/\([^)]*\)/g, ' ') // Zugnummern wie (4114) entfernen
+    .replace(
+      /\b(bus|swk|vrn|linie|r-bahn|rbahn|s-bahn|sbahn|regionalzug|nahverkehrszug|stadtbus|regionalbus|expressbus|rufbus|ast)\b/g,
+      ' '
+    )
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -333,11 +337,15 @@ export function mergeTransitJourneys(vrnJourneys = [], transitousJourneys = []) 
   const seen = new Set();
 
   for (const j of [...vrnJourneys, ...transitousJourneys]) {
-    const depBucket = j.departureTs ? Math.round(j.departureTs / 120000) : 0; // 2-Min-Fenster
+    const depBucket = j.departureTs ? Math.round(j.departureTs / 180000) : 0; // 3-Min-Fenster
     const lineKey = normalizeLineFingerprint(j.name);
-    const key = `${lineKey}|${depBucket}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    // Auch Nachbar-Buckets prüfen, da Transitous ggf. 1–3 Min Vorlauf-Fußweg vor der Abfahrt hat
+    const isDuplicate =
+      seen.has(`${lineKey}|${depBucket}`) ||
+      seen.has(`${lineKey}|${depBucket - 1}`) ||
+      seen.has(`${lineKey}|${depBucket + 1}`);
+    if (isDuplicate) continue;
+    seen.add(`${lineKey}|${depBucket}`);
     merged.push(j);
   }
 

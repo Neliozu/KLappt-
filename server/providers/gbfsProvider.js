@@ -101,7 +101,7 @@ async function loadVrnNextbike() {
         stationId: String(st.station_id),
         type: 'bike',
         provider: 'VRNnextbike',
-        name: st.name || 'VRNnextbike Station',
+        name: (st.name || 'VRNnextbike Station').trim(),
         coords: [Number(st.lat), Number(st.lon)],
         bikesAvailable: available,
         docksAvailable: Number(status?.num_docks_available ?? 0),
@@ -167,7 +167,7 @@ async function loadStadtmobilCars() {
         stationId: String(st.station_id),
         type: 'car',
         provider: 'stadtmobil Rhein-Neckar',
-        name: rawName || 'stadtmobil Station',
+        name: (rawName || 'stadtmobil Station').trim(),
         coords: [Number(st.lat), Number(st.lon)],
         carsAvailable: available,
         isRenting: status?.is_renting !== false,
@@ -322,6 +322,7 @@ export async function getGbfsRoutes(from, to, maxWalkMeters = 350, excludedModes
     if (
       startStation &&
       endStation &&
+      startStation.stationId !== endStation.stationId &&
       startStation.distM <= maxBikeWalkM &&
       endStation.distM <= maxBikeWalkM
     ) {
@@ -668,7 +669,7 @@ export async function buildIntermodalChains(
 
     if (needsFirstMile && from?.coords && path.length >= 2) {
       const approxDistM = firstStep.durationMin * 75;
-      const legEnd = path[Math.min(2, path.length - 1)];
+      const legEnd = firstStep.toCoords || steps[1]?.fromCoords || path[Math.min(2, path.length - 1)];
       const mm = findBestMicromobilityForLeg(
         snap,
         from.coords,
@@ -693,7 +694,10 @@ export async function buildIntermodalChains(
 
     if (needsLastMile && to?.coords && path.length >= 2) {
       const approxDistM = lastStep.durationMin * 75;
-      const legStart = path[Math.max(0, path.length - 3)];
+      const legStart =
+        lastStep.fromCoords ||
+        steps[steps.length - 2]?.toCoords ||
+        path[Math.max(0, path.length - 3)];
       const mm = findBestMicromobilityForLeg(
         snap,
         legStart,

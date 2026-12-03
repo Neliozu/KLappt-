@@ -7,6 +7,28 @@ import {
   mergeTransitJourneys,
 } from '../../server/providers/registry.js';
 
+function isValidCoords(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+function clampString(value, maxLen = 120) {
+  return String(value || '').trim().slice(0, maxLen);
+}
+
+function clampInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
 function jsonResponse(payload, status = 200, cacheSeconds = 0) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -48,16 +70,16 @@ export async function onRequestGet(context) {
     // GET /api/stops?q=...&lat=...&lng=...
     // Priorisierung: 1) exaktes GPS/Start-Koordinaten, 2) Cloudflare Edge IP-Region (request.cf), 3) Pilot-Fallback KL
     if (pathname === '/api/stops') {
-      const q = searchParams.get('q') || '';
+      const q = clampString(searchParams.get('q'), 120);
       const lat = Number(searchParams.get('lat'));
       const lng = Number(searchParams.get('lng'));
       const cfLat = Number(context.request.cf?.latitude);
       const cfLng = Number(context.request.cf?.longitude);
 
       let refCoords;
-      if (!Number.isNaN(lat) && !Number.isNaN(lng) && lat !== 0) {
+      if (isValidCoords(lat, lng)) {
         refCoords = [lat, lng];
-      } else if (!Number.isNaN(cfLat) && !Number.isNaN(cfLng) && cfLat !== 0) {
+      } else if (isValidCoords(cfLat, cfLng)) {
         refCoords = [cfLat, cfLng];
       }
 
@@ -69,8 +91,8 @@ export async function onRequestGet(context) {
     if (pathname === '/api/reverse-geocode') {
       const lat = Number(searchParams.get('lat'));
       const lng = Number(searchParams.get('lng'));
-      if (Number.isNaN(lat) || Number.isNaN(lng)) {
-        return jsonResponse({ error: 'lat and lng are required' }, 400);
+      if (!isValidCoords(lat, lng)) {
+        return jsonResponse({ error: 'Valid lat and lng are required' }, 400);
       }
       try {
         const nomRes = await fetch(
@@ -101,9 +123,10 @@ export async function onRequestGet(context) {
 
     // GET /api/departures?stopId=...&mode=all|trains
     if (pathname === '/api/departures') {
-      const stopId = searchParams.get('stopId') || '';
-      const mode = searchParams.get('mode') || 'all';
-      const limit = Number(searchParams.get('limit') || 16);
+      const stopId = clampString(searchParams.get('stopId'), 120);
+      const rawMode = clampString(searchParams.get('mode'), 20);
+      const mode = rawMode === 'trains' ? 'trains' : 'all';
+      const limit = clampInt(searchParams.get('limit') || 16, 16, 1, 50);
       if (!stopId) return jsonResponse({ error: 'stopId is required' }, 400);
 
       if (mode === 'trains') {
@@ -185,45 +208,43 @@ export async function onRequestGet(context) {
         return (b.delayMin || 0) - (a.delayMin || 0);
       });
 
-      return jsonResponse({
-        fetchedAt: new Date().toISOString(),
-        checkedCount: railData.checkedCount + vrnDeps.length,
-        disruptions: issues.slice(0, 20),
-      });
+      return jsonResponse(
+        {
+          fetchedAt: new Date().toISOString(),
+          checkedCount: railData.checkedCount + vrnDeps.length,
+          disruptions: issues.slice(0, 20),
+        },
+        200,
+        20
+      );
     }
 
     // GET /api/gbfs/vehicles?lat=...&lng=...
     if (pathname === '/api/gbfs/vehicles') {
       const lat = Number(searchParams.get('lat'));
       const lng = Number(searchParams.get('lng'));
-      const center =
-        !Number.isNaN(lat) && !Number.isNaN(lng) && lat !== 0
-          ? [lat, lng]
-          : [49.4401, 7.7716];
+      const center = isValidCoords(lat, lng) ? [lat, lng] : [49.4401, 7.7716];
       const data = await PROVIDERS.gbfs.getMapVehicles(center, 45);
       return jsonResponse(data, 200, 30);
     }
 
     // GET /api/trips?from=...&to=...&accessible=0|1&maxWalkMeters=350
     if (pathname === '/api/trips') {
-      const fromId = searchParams.get('from') || '';
-      const toId = searchParams.get('to') || '';
+      const fromId = clampString(searchParams.get('from'), 120);
+      const toId = clampString(searchParams.get('to'), 120);
       const accessible = searchParams.get('accessible') === '1';
-      const timeMode = searchParams.get('timeMode') || 'now';
-      const dateTime = searchParams.get('dateTime') || '';
+      const rawTimeMode = clampString(searchParams.get('timeMode'), 10);
+      const timeMode = rawTimeMode === 'dep' || rawTimeMode === 'arr' ? rawTimeMode : 'now';
+      const dateTime = clampString(searchParams.get('dateTime'), 32);
       const excludedModes = new Set(
-        (searchParams.get('exclude') || '')
+        clampString(searchParams.get('exclude'), 80)
           .split(',')
           .map((s) => s.trim().toLowerCase())
           .filter(Boolean)
       );
-      const rawMaxWalk = Number(searchParams.get('maxWalkMeters') || 350);
-      const maxWalkMeters = Math.min(
-        1500,
-        Math.max(150, Number.isNaN(rawMaxWalk) ? 350 : rawMaxWalk)
-      );
-      const fromName = searchParams.get('fromName') || 'Start';
-      const toName = searchParams.get('toName') || 'Ziel';
+      const maxWalkMeters = clampInt(searchParams.get('maxWalkMeters') || 350, 350, 150, 1500);
+      const fromName = clampString(searchParams.get('fromName'), 120) || 'Start';
+      const toName = clampString(searchParams.get('toName'), 120) || 'Ziel';
       const fromLat = Number(searchParams.get('fromLat'));
       const fromLng = Number(searchParams.get('fromLng'));
       const toLat = Number(searchParams.get('toLat'));
@@ -236,18 +257,12 @@ export async function onRequestGet(context) {
       const initialFrom = {
         id: fromId,
         shortName: fromName,
-        coords:
-          !Number.isNaN(fromLat) && !Number.isNaN(fromLng) && fromLat !== 0
-            ? [fromLat, fromLng]
-            : null,
+        coords: isValidCoords(fromLat, fromLng) ? [fromLat, fromLng] : null,
       };
       const initialTo = {
         id: toId,
         shortName: toName,
-        coords:
-          !Number.isNaN(toLat) && !Number.isNaN(toLng) && toLat !== 0
-            ? [toLat, toLng]
-            : null,
+        coords: isValidCoords(toLat, toLng) ? [toLat, toLng] : null,
       };
 
       if (initialFrom.coords && initialTo.coords) {
@@ -334,6 +349,7 @@ export async function onRequestGet(context) {
           from: fromObj,
           to: toObj,
           ...walkOnly,
+          routes: applyTimeWindowLabel(walkOnly.routes, timeMode, dateTime),
         });
       }
 
@@ -392,11 +408,10 @@ export async function onRequestGet(context) {
     }
 
     return jsonResponse({ error: 'Unknown API endpoint' }, 404);
-  } catch (err) {
+  } catch {
     return jsonResponse(
       {
         error: 'Live-API vorübergehend nicht erreichbar',
-        detail: err?.message || String(err),
       },
       502
     );

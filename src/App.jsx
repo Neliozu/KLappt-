@@ -4,24 +4,32 @@ import {
   AlertTriangle,
   ArrowUpDown,
   Bike,
+  Briefcase,
   Bus,
   Car,
   Clock,
   ExternalLink,
   Eye,
   Footprints,
+  History,
+  Home,
   Loader2,
+  Plus,
   QrCode,
   RefreshCw,
+  Star,
   Ticket,
   Train,
+  User,
+  UserCheck,
   Users,
   Volume2,
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { SCENARIOS } from './data/klMobilityData';
+import { supabase } from './lib/supabase';
 import KLMap from './components/KLMap';
+import AuthModal from './components/AuthModal';
 import BookingModal from './components/BookingModal';
 import StopSearchInput from './components/StopSearchInput';
 import DepartureBoard from './components/DepartureBoard';
@@ -44,6 +52,8 @@ function ModeIcon({ mode, className = 'h-3.5 w-3.5' }) {
       return <Car className={className} />;
     case 'shared':
       return <Users className={className} />;
+    case 'wait':
+      return <Clock className={className} />;
     default:
       return <Footprints className={className} />;
   }
@@ -96,13 +106,36 @@ export default function App() {
   const [routes, setRoutes] = useState([]);
   const [disruption, setDisruption] = useState(null);
   const [liveVehicles, setLiveVehicles] = useState([]);
+  const [hasLiveVehiclesLoaded, setHasLiveVehiclesLoaded] = useState(false);
   const [gbfsMeta, setGbfsMeta] = useState(null);
   const [loadingTrips, setLoadingTrips] = useState(false);
+  const [tripError, setTripError] = useState('');
   const [selectedRouteId, setSelectedRouteId] = useState(null);
 
   const [bookingTarget, setBookingTarget] = useState(null);
   const [bookedTickets, setBookedTickets] = useState([]);
   const tripsAbortRef = useRef(null);
+
+  // Auth & Synchronisierte Nutzerdaten (Supabase)
+  const [authUser, setAuthUser] = useState(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [profileHydrated, setProfileHydrated] = useState(false);
+  const [displayName, setDisplayName] = useState(() => {
+    try {
+      return localStorage.getItem('kl_display_name') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [savedPlaces, setSavedPlaces] = useState([]);
+  const [recentSearches, setRecentSearches] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('klappt_recent_searches') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const lastRecordedSearchRef = useRef('');
 
   const disruptionActive = activeTab === 'disruption';
 
@@ -122,6 +155,7 @@ export default function App() {
     tripsAbortRef.current = controller;
 
     setLoadingTrips(true);
+    setTripError('');
     try {
       const params = new URLSearchParams({
         from: fromStop.id,
@@ -162,25 +196,22 @@ export default function App() {
         );
         setDisruption(data.disruption || null);
         if (data.gbfsMeta) setGbfsMeta(data.gbfsMeta);
-        setSelectedRouteId(
-          activeTab === 'disruption'
-            ? data.disruption?.alternatives?.[0]?.id || data.routes[0]?.id || null
-            : data.routes[0]?.id || null
-        );
+        setSelectedRouteId(null);
       } else {
         throw new Error('Empty routes');
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
-      setRoutes(SCENARIOS[0].routes);
-      setDisruption(SCENARIOS[0].disruption);
+      setRoutes([]);
+      setDisruption(null);
       setWalkOnlyInfo(null);
+      setTripError('Live-Verbindungen konnten gerade nicht geladen werden. Bitte erneut versuchen.');
     } finally {
       if (tripsAbortRef.current === controller) {
         setLoadingTrips(false);
       }
     }
-  }, [fromStop, toStop, filterMode, excludedModes, maxWalkMeters, timeMode, plannedDateTime, activeTab]);
+  }, [fromStop, toStop, filterMode, excludedModes, maxWalkMeters, timeMode, plannedDateTime]);
 
   const toggleVehicleMode = (modeId) => {
     setExcludedModes((prev) =>
@@ -200,6 +231,217 @@ export default function App() {
     document.documentElement.classList.toggle('easy-mode', easyMode);
     return () => document.documentElement.classList.remove('easy-mode');
   }, [easyMode]);
+
+  // Supabase Auth Session & Cloud-Daten laden
+  const loadUserCloudData = useCallback(async (user) => {
+    if (!user) {
+      setProfileHydrated(false);
+      setSavedPlaces([]);
+      return;
+    }
+
+    const [profileRes, placesRes, ticketsRes, searchesRes] = await Promise.all([
+      supabase.from('user_profiles').select('*').eq('user_id', user.id).maybeSingle(),
+      supabase
+        .from('user_saved_places')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('user_tickets')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(30),
+      supabase
+        .from('user_recent_searches')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('searched_at', { ascending: false })
+        .limit(12),
+    ]);
+
+    if (profileRes.data) {
+      const p = profileRes.data;
+      if (typeof p.has_deutschlandticket === 'boolean') {
+        setHasDeutschlandticket(p.has_deutschlandticket);
+      }
+      if (typeof p.max_walk_meters === 'number') {
+        setMaxWalkMeters(Math.min(1500, Math.max(150, p.max_walk_meters)));
+      }
+      if (Array.isArray(p.excluded_modes)) {
+        setExcludedModes(p.excluded_modes);
+      }
+      if (typeof p.easy_mode === 'boolean') {
+        setEasyMode(p.easy_mode);
+      }
+      if (typeof p.display_name === 'string') {
+        setDisplayName(p.display_name);
+        try {
+          localStorage.setItem('kl_display_name', p.display_name);
+        } catch {}
+      }
+    } else {
+      const initialName = user.user_metadata?.display_name || '';
+      if (initialName) {
+        setDisplayName(initialName);
+        try {
+          localStorage.setItem('kl_display_name', initialName);
+        } catch {}
+      }
+      await supabase.from('user_profiles').upsert(
+        {
+          user_id: user.id,
+          display_name: initialName,
+          has_deutschlandticket: localStorage.getItem('klappt_dticket') === '1',
+          max_walk_meters: 350,
+          excluded_modes: [],
+          easy_mode: false,
+        },
+        { onConflict: 'user_id' }
+      );
+    }
+
+    if (Array.isArray(placesRes.data)) {
+      setSavedPlaces(placesRes.data);
+    }
+
+    if (Array.isArray(ticketsRes.data)) {
+      setBookedTickets(
+        ticketsRes.data.map((t) => ({
+          id: t.booking_code,
+          dbId: t.id,
+          title: t.title,
+          routeLabel: t.route_label,
+          provider: t.provider,
+          priceEur: Number(t.price_eur) || 0,
+          durationMin: t.duration_min,
+          payment: t.payment,
+          isShared: Boolean(t.is_shared),
+          pickupInfo: t.pickup_info,
+          bookedAt: t.booked_at_label,
+          steps: Array.isArray(t.steps) ? t.steps : [],
+        }))
+      );
+    }
+
+    if (Array.isArray(searchesRes.data)) {
+      const deduped = [];
+      const seen = new Set();
+      for (const row of searchesRes.data) {
+        const key = `${row.from_stop?.id}|${row.to_stop?.id}`;
+        if (!row.from_stop?.id || !row.to_stop?.id || seen.has(key)) continue;
+        seen.add(key);
+        deduped.push({
+          id: row.id,
+          from: row.from_stop,
+          to: row.to_stop,
+          searchedAt: row.searched_at,
+        });
+        if (deduped.length >= 6) break;
+      }
+      setRecentSearches(deduped);
+    }
+
+    setProfileHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      const user = data?.session?.user || null;
+      setAuthUser(user);
+      if (user) loadUserCloudData(user);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user || null;
+      setAuthUser(user);
+      if (user) {
+        loadUserCloudData(user);
+      } else {
+        setProfileHydrated(false);
+        setSavedPlaces([]);
+        setBookedTickets([]);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      listener?.subscription?.unsubscribe();
+    };
+  }, [loadUserCloudData]);
+
+  // Einstellungen automatisch in Supabase synchronisieren (debounced)
+  useEffect(() => {
+    if (!authUser || !profileHydrated) return;
+    const timer = setTimeout(() => {
+      supabase
+        .from('user_profiles')
+        .upsert(
+          {
+            user_id: authUser.id,
+            display_name: displayName,
+            has_deutschlandticket: hasDeutschlandticket,
+            max_walk_meters: maxWalkMeters,
+            excluded_modes: excludedModes,
+            easy_mode: easyMode,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        )
+        .then(() => {});
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [authUser, profileHydrated, displayName, hasDeutschlandticket, maxWalkMeters, excludedModes, easyMode]);
+
+  // Letzte gesuchte Strecken speichern (lokal + Cloud bei Login)
+  useEffect(() => {
+    if (!fromStop?.id || !toStop?.id) return;
+    const key = `${fromStop.id}|${toStop.id}`;
+    if (lastRecordedSearchRef.current === key) return;
+    lastRecordedSearchRef.current = key;
+
+    const entry = {
+      id: `recent-${Date.now()}`,
+      from: {
+        id: fromStop.id,
+        name: fromStop.name,
+        shortName: fromStop.shortName || fromStop.name,
+        coords: fromStop.coords || null,
+        type: fromStop.type || 'stop',
+      },
+      to: {
+        id: toStop.id,
+        name: toStop.name,
+        shortName: toStop.shortName || toStop.name,
+        coords: toStop.coords || null,
+        type: toStop.type || 'stop',
+      },
+      searchedAt: new Date().toISOString(),
+    };
+
+    setRecentSearches((prev) => {
+      const filtered = prev.filter((item) => `${item.from?.id}|${item.to?.id}` !== key);
+      const next = [entry, ...filtered].slice(0, 6);
+      try {
+        localStorage.setItem('klappt_recent_searches', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    if (authUser) {
+      supabase
+        .from('user_recent_searches')
+        .insert({
+          user_id: authUser.id,
+          from_stop: entry.from,
+          to_stop: entry.to,
+        })
+        .then(() => {});
+    }
+  }, [fromStop, toStop, authUser]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -230,11 +472,14 @@ export default function App() {
     fetch(`/api/gbfs/vehicles?lat=${coords[0]}&lng=${coords[1]}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data?.vehicles) setLiveVehicles(data.vehicles);
+        if (data?.vehicles) {
+          setLiveVehicles(data.vehicles);
+          setHasLiveVehiclesLoaded(true);
+        }
         if (data?.meta) setGbfsMeta(data.meta);
       })
       .catch(() => {});
-  }, [fromStop?.id, fromStop?.coords]);
+  }, [fromStop?.id, fromStop?.coords, userCoords]);
 
   const currentScenario = useMemo(
     () => ({
@@ -314,7 +559,7 @@ export default function App() {
         timeSavedMin: Math.max(1, waitDurationMin - alt.durationMin),
       })),
     };
-  }, [disruption, delayMinutes, isCancelled, routes, fromStop, toStop]);
+  }, [disruption, delayMinutes, isCancelled, selectedLiveIssue, routes, fromStop, toStop]);
 
   const visibleAlternatives = useMemo(() => {
     const alts = adjustedDisruption?.alternatives || [];
@@ -327,13 +572,13 @@ export default function App() {
   const activeMapRoute = useMemo(() => {
     if (disruptionActive) {
       return (
-        adjustedDisruption?.alternatives?.find((a) => a.id === selectedRouteId) ||
-        adjustedDisruption?.alternatives?.[0] ||
+        visibleAlternatives.find((a) => a.id === selectedRouteId) ||
+        visibleAlternatives[0] ||
         null
       );
     }
-    return routes.find((r) => r.id === selectedRouteId) || routes[0] || null;
-  }, [routes, adjustedDisruption, disruptionActive, selectedRouteId]);
+    return visibleRoutes.find((r) => r.id === selectedRouteId) || visibleRoutes[0] || null;
+  }, [visibleRoutes, visibleAlternatives, disruptionActive, selectedRouteId]);
 
   const handleSwapStops = () => {
     setFromStop(toStop);
@@ -509,6 +754,92 @@ export default function App() {
 
   const handleConfirmBooking = (ticket) => {
     setBookedTickets((prev) => [ticket, ...prev]);
+    if (authUser) {
+      supabase
+        .from('user_tickets')
+        .insert({
+          user_id: authUser.id,
+          booking_code: ticket.id,
+          title: ticket.title,
+          route_label: ticket.routeLabel,
+          provider: ticket.provider || '',
+          price_eur: Number(ticket.priceEur) || 0,
+          duration_min: ticket.durationMin ?? null,
+          payment: ticket.payment || '',
+          is_shared: Boolean(ticket.isShared),
+          pickup_info: ticket.pickupInfo || null,
+          booked_at_label: ticket.bookedAt || '',
+          steps: ticket.steps || [],
+        })
+        .then(() => {});
+    }
+  };
+
+  const handleUpdateDisplayName = async (newName) => {
+    setDisplayName(newName);
+    try {
+      localStorage.setItem('kl_display_name', newName);
+    } catch {}
+    if (authUser) {
+      await supabase
+        .from('user_profiles')
+        .upsert(
+          {
+            user_id: authUser.id,
+            display_name: newName,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        );
+    }
+  };
+
+  const handleAddSavedPlace = async ({ label, kind, stop }) => {
+    if (!authUser || !stop) return;
+    const { data, error } = await supabase
+      .from('user_saved_places')
+      .insert({
+        user_id: authUser.id,
+        label,
+        kind,
+        stop_id: stop.id,
+        stop_name: stop.name,
+        stop_short_name: stop.shortName || stop.name,
+        lat: stop.coords?.[0] ?? null,
+        lng: stop.coords?.[1] ?? null,
+        stop_type: stop.type || 'stop',
+      })
+      .select()
+      .single();
+    if (!error && data) {
+      setSavedPlaces((prev) => [...prev, data]);
+    }
+  };
+
+  const handleDeleteSavedPlace = async (placeId) => {
+    if (!authUser) return;
+    setSavedPlaces((prev) => prev.filter((p) => p.id !== placeId));
+    await supabase.from('user_saved_places').delete().eq('id', placeId);
+  };
+
+  const handleSelectSavedPlace = (place) => {
+    const stopObj = {
+      id: place.stop_id,
+      name: place.stop_name,
+      shortName: place.stop_short_name || place.label,
+      coords:
+        typeof place.lat === 'number' && typeof place.lng === 'number'
+          ? [place.lat, place.lng]
+          : null,
+      type: place.stop_type || 'stop',
+    };
+    if (!fromStop) {
+      setFromStop(stopObj);
+    } else if (toStop?.id === stopObj.id) {
+      setFromStop(stopObj);
+    } else {
+      setToStop(stopObj);
+    }
   };
 
   return (
@@ -573,6 +904,31 @@ export default function App() {
             >
               <AlertTriangle className="h-3.5 w-3.5" />
               <span>{testDisruption ? 'Test beenden' : 'Tests'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition ${
+                authUser
+                  ? 'border-[#042449] bg-[#042449] text-white hover:bg-[#0a366b]'
+                  : 'border-[#042449] bg-white text-[#042449] hover:bg-[#eef3f8]'
+              }`}
+              title={authUser ? 'Mein Konto & gespeicherte Orte' : 'Anmelden oder Registrieren'}
+            >
+              {authUser ? (
+                <>
+                  <UserCheck className="h-3.5 w-3.5" />
+                  <span className="max-w-[110px] truncate">
+                    {displayName || authUser.email?.split('@')[0] || 'Konto'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <User className="h-3.5 w-3.5" />
+                  <span>Anmelden</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -655,6 +1011,38 @@ export default function App() {
                     </button>
                   </div>
 
+                  {/* Gespeicherte Favoriten-Orte (1-Klick-Auswahl) */}
+                  {authUser && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      {savedPlaces.map((place) => {
+                        const Icon =
+                          place.kind === 'home' ? Home : place.kind === 'work' ? Briefcase : Star;
+                        return (
+                          <button
+                            key={place.id}
+                            type="button"
+                            onClick={() => handleSelectSavedPlace(place)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#d7e2ee] bg-white px-2.5 py-1 text-[11px] font-medium text-[#042449] transition hover:border-[#042449] hover:bg-[#eef3f8]"
+                            title={`${place.label}: ${place.stop_name} (Klick setzt ${
+                              !fromStop ? 'Start' : 'Ziel'
+                            })`}
+                          >
+                            <Icon className="h-3 w-3 text-[#6989ab]" />
+                            <span className="max-w-[110px] truncate">{place.label}</span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setAuthModalOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-md border border-dashed border-[#6989ab]/60 bg-white/60 px-2 py-1 text-[11px] font-medium text-[#6989ab] transition hover:border-[#042449] hover:text-[#042449]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>{savedPlaces.length === 0 ? 'Favorit speichern (Zuhause / Uni)' : 'Ort'}</span>
+                      </button>
+                    </div>
+                  )}
+
                   {/* Departure / Arrival Time Selector */}
                   {activeTab === 'routes' && (
                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -667,7 +1055,7 @@ export default function App() {
                           key={tm.id}
                           type="button"
                           onClick={() => {
-                            if (tm.id !== 'now' && !plannedDateTime) {
+                            if (tm.id !== 'now' && timeMode === 'now') {
                               setPlannedDateTime(getCurrentLocalDateTimeInput());
                             }
                             setTimeMode(tm.id);
@@ -911,6 +1299,7 @@ export default function App() {
                     <LiveSharedRides
                       fromStop={fromStop}
                       toStop={toStop}
+                      defaultDisplayName={displayName}
                       estimatedTotalPrice={
                         routes.find((r) => r.bookingType === 'deeplink')?.priceEur ||
                         adjustedDisruption?.alternatives?.find((a) => a.type === 'uber')?.priceEur ||
@@ -931,7 +1320,7 @@ export default function App() {
 
                 {/* Empty State when Start or Ziel not yet chosen */}
                 {!fromStop || !toStop ? (
-                  <div className="px-6 py-10 text-center">
+                  <div className="px-6 py-8 text-center">
                     <p className="text-sm font-medium text-neutral-800">
                       {activeTab === 'disruption'
                         ? 'Weitere Sofort-Alternativen berechnen'
@@ -942,6 +1331,34 @@ export default function App() {
                         ? 'Gib oben Start und Ziel ein – dann vergleichen wir das Warten auf den nächsten Zug oder Bus deiner aktuellen Linie direkt mit E-Scooter, VRNnextbike, stadtmobil, Uber und Ruftaxi. Außerdem kannst du oben eine neue Fahrgemeinschaft starten.'
                         : 'Gib oben eine Haltestelle, einen Bahnhof oder deine Privatadresse ein.'}
                     </p>
+
+                    {recentSearches.length > 0 && (
+                      <div className="mt-5 text-left">
+                        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#6989ab]">
+                          <History className="h-3.5 w-3.5" />
+                          <span>Letzte Strecken</span>
+                        </div>
+                        <div className="divide-y divide-neutral-100 overflow-hidden rounded-lg border border-[#d7e2ee] bg-white">
+                          {recentSearches.slice(0, 5).map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setFromStop(item.from);
+                                setToStop(item.to);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-[#f4f7fa]"
+                            >
+                              <span className="truncate font-medium text-[#042449]">
+                                {item.from?.shortName || item.from?.name} →{' '}
+                                {item.to?.shortName || item.to?.name}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-[#6989ab]">Öffnen</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : activeTab === 'disruption' ? (
                   /* AUSGEFALLEN? TAB CONTENT */
@@ -1124,7 +1541,26 @@ export default function App() {
                       </div>
                     )}
 
-                    {!loadingTrips && (
+                    {!loadingTrips && tripError && (
+                      <div className="m-4 rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-800">
+                        <p>{tripError}</p>
+                        <button
+                          type="button"
+                          onClick={fetchLiveTrips}
+                          className="mt-2 rounded-md bg-[#042449] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0a366b]"
+                        >
+                          Erneut versuchen
+                        </button>
+                      </div>
+                    )}
+
+                    {!loadingTrips && !tripError && visibleRoutes.length === 0 && (
+                      <div className="px-6 py-10 text-center text-xs text-neutral-500">
+                        Keine passenden Verbindungen mit den aktuellen Filtern gefunden.
+                      </div>
+                    )}
+
+                    {!loadingTrips && !tripError && visibleRoutes.length > 0 && (
                       <div className="divide-y divide-neutral-200">
                         {visibleRoutes.map((route) => {
                           const isSelected = activeMapRoute?.id === route.id;
@@ -1347,6 +1783,7 @@ export default function App() {
             scenario={currentScenario}
             activeRoute={activeMapRoute}
             liveVehicles={liveVehicles.filter((v) => !excludedModes.includes(v.type))}
+            hasLiveVehiclesLoaded={hasLiveVehiclesLoaded}
             gbfsMeta={gbfsMeta}
             disruptionActive={disruptionActive}
             easyMode={easyMode}
@@ -1359,6 +1796,19 @@ export default function App() {
         scenario={currentScenario}
         onClose={() => setBookingTarget(null)}
         onConfirmBooking={handleConfirmBooking}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        user={authUser}
+        displayName={displayName}
+        onUpdateDisplayName={handleUpdateDisplayName}
+        savedPlaces={savedPlaces}
+        onAddSavedPlace={handleAddSavedPlace}
+        onDeleteSavedPlace={handleDeleteSavedPlace}
+        onSelectSavedPlace={handleSelectSavedPlace}
+        biasCoords={fromStop?.coords || userCoords}
       />
     </div>
   );

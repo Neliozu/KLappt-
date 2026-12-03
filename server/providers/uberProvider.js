@@ -102,7 +102,7 @@ export async function getUberEstimate(from, to) {
     deeplinkLabel: 'In Uber buchen',
     steps: [
       {
-        mode: 'walk',
+        mode: 'wait',
         label: `Abholung an ${from.shortName || 'Start'} (~${DRIVER_WAIT_MIN} Min Fahrer-Wartezeit)`,
         provider: 'Uber',
         durationMin: DRIVER_WAIT_MIN,

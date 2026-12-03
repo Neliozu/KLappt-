@@ -1,3 +1,5 @@
+import { estimateTransitFareEur } from './fareEstimator.js';
+
 const VRN_BASE = 'https://trias.vrn.de/vrn';
 const stopSearchCache = new Map();
 const STOP_CACHE_TTL_MS = 60_000;
@@ -350,7 +352,8 @@ export async function getVrnTrips(originId, destId, options = {}) {
     const startCoord = firstLeg?.origin?.coord;
     const endCoord = lastLeg?.destination?.coord;
     const distanceKm = haversineKm(startCoord, endCoord);
-    const priceEur = estimateVrnPrice(distanceKm);
+    const hasLongDistance = transitLegs.some((leg) => isLongDistanceVrnLeg(leg));
+    const priceEur = estimateTransitFareEur(distanceKm, hasLongDistance);
 
     const lineNames = transitLegs
       .map((l) => l.transportation?.name || l.transportation?.disassembledName)
@@ -404,10 +407,16 @@ export async function getVrnTrips(originId, destId, options = {}) {
         durationMin: Math.max(1, Math.round((leg.duration || 60) / 60)),
         delayMin: legDelay,
         priceEur: 0,
+        fromCoords:
+          Array.isArray(leg.origin?.coord) && leg.origin.coord.length >= 2
+            ? [Number(leg.origin.coord[0]), Number(leg.origin.coord[1])]
+            : null,
+        toCoords:
+          Array.isArray(leg.destination?.coord) && leg.destination.coord.length >= 2
+            ? [Number(leg.destination.coord[0]), Number(leg.destination.coord[1])]
+            : null,
       };
     });
-
-    const hasLongDistance = transitLegs.some((leg) => isLongDistanceVrnLeg(leg));
 
     return {
       id: `vrn-live-${jIdx}-${depPlanned || jIdx}`,

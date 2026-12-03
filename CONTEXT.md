@@ -29,8 +29,8 @@ Interaktive PWA für multimodale Mobilität in Kaiserslautern (Gewinnerprojekt 4
 ---
 
 ## Datenbank (Supabase)
-- Tabellen: `public.shared_rides` (Realtime aktiv) + `public.shared_ride_secrets`
-- Sicherheit: RLS aktiv, kein öffentliches `DELETE` für `anon`; `BEFORE UPDATE`-Trigger sperrt Manipulationen (nur `+1` Platz & Name anhängen); `BEFORE INSERT`-Rate-Limit (max. 12 Gruppen/Min); eigenes Löschen per Creator-Token über RPC `delete_own_shared_ride`.
+- Tabellen: `public.shared_rides` (Realtime aktiv) + `public.shared_ride_secrets`, sowie Nutzerdaten-Tabellen `public.user_profiles`, `public.user_saved_places`, `public.user_tickets`, `public.user_recent_searches`.
+- Sicherheit: RLS auf allen Tabellen aktiv; Nutzerdaten-Tabellen strikt per `TO authenticated` & `(select auth.uid()) = user_id` geschützt (`anon` hat keinen Zugriff); für `shared_rides` kein öffentliches `DELETE` für `anon`, `BEFORE UPDATE`-Trigger, `BEFORE INSERT`-Rate-Limit (max. 12 Gruppen/Min), eigenes Löschen per Creator-Token über RPC `delete_own_shared_ride`.
 
 ---
 
@@ -47,8 +47,7 @@ Interaktive PWA für multimodale Mobilität in Kaiserslautern (Gewinnerprojekt 4
 ---
 
 ## Aktueller Stand & bekannte offene Ideen
-- **Erledigt:** Tür-zu-Tür-Routing (VRN + Transitous Bus/Bahn-Merge), intermodale Ketten (Scooter/Rad + ÖPNV), Deutschlandticket-Option (inkl. `0,00 €`-Berechnung, intermodalem Abzug & Sortierung), Live-Störungen, Echtzeit-Fahrgemeinschaften, Große Schrift & Vorlesen.
+- **Erledigt:** Tür-zu-Tür-Routing (VRN + Transitous Bus/Bahn-Merge mit Deduplizierung & einheitlicher Tarifschätzung), intermodale Ketten (Scooter/Rad + ÖPNV), Deutschlandticket-Option (inkl. `0,00 €`-Berechnung, intermodalem Abzug & Sortierung), Live-Störungen, Echtzeit-Fahrgemeinschaften, Große Schrift & Vorlesen, **Nutzerkonten (Supabase Auth E-Mail/Passwort)** mit Sync für Einstellungen, Favoriten-Orte, Tickets & Suchverlauf.
 - **Work in Progress / Ideen:**
   - *Barrierearm*-Filter (aktuell bewusst ausgegraut als „Work in Progress“ in `src/App.jsx`)
   - Deutschlandweite GBFS-Sharing-Feeds statt nur KL-Bounding-Box
-  - Nutzerkonten & gespeicherte Favoriten (Zuhause/Uni/Arbeit) via Supabase Auth

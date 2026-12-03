@@ -93,6 +93,7 @@ export default function StopSearchInput({
                 onClick={() => {
                   setQuery('');
                   setResults([]);
+                  onSelect?.(null);
                   setOpen(true);
                 }}
                 className="icon-btn flex h-8 w-8 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"

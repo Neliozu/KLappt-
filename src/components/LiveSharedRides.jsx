@@ -21,6 +21,7 @@ export default function LiveSharedRides({
   toStop,
   estimatedTotalPrice = 12.0,
   lineNote = '',
+  defaultDisplayName = '',
 }) {
   const [rides, setRides] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -28,12 +29,19 @@ export default function LiveSharedRides({
   const [showForm, setShowForm] = useState(false);
 
   const [displayName, setDisplayName] = useState(() => {
+    if (defaultDisplayName) return defaultDisplayName;
     try {
       return localStorage.getItem('kl_display_name') || '';
     } catch {
       return '';
     }
   });
+
+  useEffect(() => {
+    if (defaultDisplayName) {
+      setDisplayName(defaultDisplayName);
+    }
+  }, [defaultDisplayName]);
   const [meetingPoint, setMeetingPoint] = useState('');
   const [seatsTotal, setSeatsTotal] = useState(4);
   const [submitting, setSubmitting] = useState(false);
@@ -113,42 +121,26 @@ export default function LiveSharedRides({
     setSubmitting(true);
     setError('');
     try {
-      const payload = {
-        from_name: fromStop.shortName || fromStop.name,
-        to_name: toStop.shortName || toStop.name,
-        from_lat: fromStop.coords?.[0] ?? null,
-        from_lng: fromStop.coords?.[1] ?? null,
-        to_lat: toStop.coords?.[0] ?? null,
-        to_lng: toStop.coords?.[1] ?? null,
-        host_name: cleanName,
-        line_note: lineNote || 'ÖPNV ausgefallen / verspätet',
-        meeting_point:
+      const { data: createdRows, error: rpcErr } = await supabase.rpc('create_shared_ride', {
+        p_from_name: fromStop.shortName || fromStop.name,
+        p_to_name: toStop.shortName || toStop.name,
+        p_from_lat: fromStop.coords?.[0] ?? null,
+        p_from_lng: fromStop.coords?.[1] ?? null,
+        p_to_lat: toStop.coords?.[0] ?? null,
+        p_to_lng: toStop.coords?.[1] ?? null,
+        p_host_name: cleanName,
+        p_line_note: lineNote || 'ÖPNV ausgefallen / verspätet',
+        p_meeting_point:
           meetingPoint.trim() || `${fromStop.shortName || fromStop.name} · Haupteingang / Taxistand`,
-        provider: 'Uber / Taxi Shared',
-        total_price_eur: Number(estimatedTotalPrice.toFixed(2)),
-        seats_total: seatsTotal,
-        seats_taken: 1,
-        participants: [cleanName],
-        status: 'open',
-      };
+        p_total_price_eur: Number(estimatedTotalPrice.toFixed(2)),
+        p_seats_total: seatsTotal,
+      });
 
-      const { data, error: insertErr } = await supabase
-        .from('shared_rides')
-        .insert(payload)
-        .select()
-        .single();
-
-      if (insertErr) throw insertErr;
-      if (data?.id) {
-        markJoined(data.id);
-        const token =
-          typeof crypto !== 'undefined' && crypto.randomUUID
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-        await supabase
-          .from('shared_ride_secrets')
-          .insert({ ride_id: data.id, delete_token: token });
-        const nextTokens = { ...ownTokens, [data.id]: token };
+      if (rpcErr) throw rpcErr;
+      const created = Array.isArray(createdRows) ? createdRows[0] : createdRows;
+      if (created?.ride_id && created?.delete_token) {
+        markJoined(created.ride_id);
+        const nextTokens = { ...ownTokens, [created.ride_id]: created.delete_token };
         setOwnTokens(nextTokens);
         try {
           localStorage.setItem('kl_ride_tokens', JSON.stringify(nextTokens));

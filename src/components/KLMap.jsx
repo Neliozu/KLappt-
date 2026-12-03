@@ -65,6 +65,7 @@ export default function KLMap({
   scenario,
   activeRoute,
   liveVehicles = [],
+  hasLiveVehiclesLoaded = false,
   gbfsMeta = null,
   disruptionActive = false,
   easyMode = false,
@@ -115,7 +116,11 @@ export default function KLMap({
 
     group.clearLayers();
 
-    const markersToRender = liveVehicles.length > 0 ? liveVehicles : KL_MAP_VEHICLES;
+    const markersToRender = hasLiveVehiclesLoaded
+      ? liveVehicles
+      : liveVehicles.length > 0
+      ? liveVehicles
+      : KL_MAP_VEHICLES;
     markersToRender.forEach((v) => {
       L.marker(v.coords, { icon: createVehicleDot(v.type) })
         .bindPopup(
@@ -149,7 +154,7 @@ export default function KLMap({
 
       map.fitBounds(path, { padding: [52, 52], maxZoom: 15 });
     }
-  }, [scenario, activeRoute, liveVehicles, disruptionActive]);
+  }, [scenario, activeRoute, liveVehicles, hasLiveVehiclesLoaded, disruptionActive]);
 
   return (
     <div className="relative h-full w-full bg-neutral-100">
