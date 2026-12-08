@@ -1,81 +1,42 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accessibility,
   AlertTriangle,
   ArrowUpDown,
-  Bike,
   Briefcase,
-  Bus,
-  Car,
   Clock,
-  ExternalLink,
-  Eye,
   Footprints,
   History,
   Home,
   Loader2,
   Plus,
-  QrCode,
   RefreshCw,
   Star,
   Ticket,
-  Train,
-  User,
-  UserCheck,
-  Users,
-  Volume2,
-  VolumeX,
-  Zap,
 } from 'lucide-react';
-import { supabase } from './lib/supabase';
-import { getModeStyle } from './lib/modeStyles';
 import KLMap from './components/KLMap';
-import AuthModal from './components/AuthModal';
-import BookingModal from './components/BookingModal';
+import AppHeader from './components/AppHeader';
+import ModeIcon from './components/ModeIcon';
+import RouteCard from './components/RouteCard';
+import AlternativeCard from './components/AlternativeCard';
+import TripDetailsModal from './components/TripDetailsModal';
+import SavedTripsTab from './components/SavedTripsTab';
 import StopSearchInput from './components/StopSearchInput';
 import DepartureBoard from './components/DepartureBoard';
-import LiveSharedRides from './components/LiveSharedRides';
 import LiveDisruptionFeed from './components/LiveDisruptionFeed';
+import { usePersistentFlag, usePersistentJson, usePersistentString } from './hooks/usePersistentState';
+import { useUserAccount } from './hooks/useUserAccount';
+import { KL_CENTER, KL_HBF_STOP, VEHICLE_OPTIONS } from './lib/constants';
+import { formatClockNow, formatDistance, formatEuro, getCurrentLocalDateTimeInput } from './lib/format';
 
-function ModeIcon({ mode, className = 'h-3.5 w-3.5' }) {
-  switch (mode) {
-    case 'bus':
-    case 'tram':
-      return <Bus className={className} />;
-    case 'train':
-      return <Train className={className} />;
-    case 'bike':
-      return <Bike className={className} />;
-    case 'scooter':
-      return <Zap className={className} />;
-    case 'car':
-    case 'taxi':
-      return <Car className={className} />;
-    case 'shared':
-      return <Users className={className} />;
-    case 'wait':
-      return <Clock className={className} />;
-    default:
-      return <Footprints className={className} />;
-  }
-}
+// Supabase-abhängige Teile erst laden, wenn sie gebraucht werden
+const AuthModal = lazy(() => import('./components/AuthModal'));
+const LiveSharedRides = lazy(() => import('./components/LiveSharedRides'));
 
-const VEHICLE_OPTIONS = [
-  { id: 'bus', label: 'Bus' },
-  { id: 'train', label: 'Bahn' },
-  { id: 'scooter', label: 'E-Scooter' },
-  { id: 'bike', label: 'Leihrad' },
-  { id: 'car', label: 'Carsharing' },
-  { id: 'uber', label: 'Uber' },
-];
-
-function getCurrentLocalDateTimeInput() {
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(
-    now.getHours()
-  )}:${pad(now.getMinutes())}`;
-}
+// Test-Störung nur lokal oder mit ?demo=1 anbieten – nicht für normale Nutzer
+const DEMO_MODE =
+  import.meta.env.DEV ||
+  (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('demo'));
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('routes'); // 'routes' | 'disruption' | 'departures' | 'tickets'
@@ -87,64 +48,72 @@ export default function App() {
   const [timeMode, setTimeMode] = useState('now'); // 'now' | 'dep' | 'arr'
   const [plannedDateTime, setPlannedDateTime] = useState(() => getCurrentLocalDateTimeInput());
   const [filterMode, setFilterMode] = useState('fastest'); // 'fastest' | 'cheapest'
-  const [accessibleOnly, setAccessibleOnly] = useState(() => {
-    try {
-      return localStorage.getItem('klappt_accessible') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [hasDeutschlandticket, setHasDeutschlandticket] = useState(() => {
-    try {
-      return localStorage.getItem('klappt_dticket') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [excludedModes, setExcludedModes] = useState([]); // e.g. ['scooter', 'uber']
-  const [maxWalkMeters, setMaxWalkMeters] = useState(350); // 150m – 1500m
+  const [accessibleOnly, setAccessibleOnly] = usePersistentFlag('klappt_accessible', false);
+  const [hasDeutschlandticket, setHasDeutschlandticket] = usePersistentFlag('klappt_dticket', false);
+  const [excludedModes, setExcludedModes] = usePersistentJson('klappt_excluded_modes', []);
+  const [maxWalkMeters, setMaxWalkMeters] = usePersistentJson('klappt_max_walk_m', 350); // 150 m – 1,5 km
+  const [easyMode, setEasyMode] = usePersistentFlag('klappt_easy_mode', false);
+  const [displayName, setDisplayName] = usePersistentString('kl_display_name', '');
+  const [recentSearches, setRecentSearches] = usePersistentJson('klappt_recent_searches', []);
+
   const [delayMinutes, setDelayMinutes] = useState(20); // Frei eingebbare Verspätung/Wartezeit in Min
   const [isCancelled, setIsCancelled] = useState(false); // Komplettausfall vs. Verspätung um X Min
   const [selectedLiveIssue, setSelectedLiveIssue] = useState(null); // Übernommene echte Live-Störung
-  const [testDisruption, setTestDisruption] = useState(null); // Über "Tests"-Button erzeugte lokale Zugverspätung
+  const [testDisruption, setTestDisruption] = useState(null); // Über "Tests"-Button erzeugte Zugverspätung
   const [walkOnlyInfo, setWalkOnlyInfo] = useState(null);
-  const [easyMode, setEasyMode] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
 
   const [routes, setRoutes] = useState([]);
   const [disruption, setDisruption] = useState(null);
   const [liveVehicles, setLiveVehicles] = useState([]);
   const [hasLiveVehiclesLoaded, setHasLiveVehiclesLoaded] = useState(false);
-  const [gbfsMeta, setGbfsMeta] = useState(null);
   const [loadingTrips, setLoadingTrips] = useState(false);
   const [tripError, setTripError] = useState('');
   const [selectedRouteId, setSelectedRouteId] = useState(null);
 
-  const [bookingTarget, setBookingTarget] = useState(null);
-  const [bookedTickets, setBookedTickets] = useState([]);
-  const tripsAbortRef = useRef(null);
-
-  // Auth & Synchronisierte Nutzerdaten (Supabase)
-  const [authUser, setAuthUser] = useState(null);
+  const [detailsTarget, setDetailsTarget] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
-  const [profileHydrated, setProfileHydrated] = useState(false);
-  const [displayName, setDisplayName] = useState(() => {
-    try {
-      return localStorage.getItem('kl_display_name') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [savedPlaces, setSavedPlaces] = useState([]);
-  const [recentSearches, setRecentSearches] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('klappt_recent_searches') || '[]');
-    } catch {
-      return [];
-    }
-  });
+  const tripsAbortRef = useRef(null);
   const lastRecordedSearchRef = useRef('');
+
+  // Konto & Cloud-Sync (Supabase) – siehe hooks/useUserAccount.js
+  const applyCloudProfile = useCallback(
+    (p) => {
+      if (typeof p.has_deutschlandticket === 'boolean') setHasDeutschlandticket(p.has_deutschlandticket);
+      if (typeof p.max_walk_meters === 'number') {
+        setMaxWalkMeters(Math.min(1500, Math.max(150, p.max_walk_meters)));
+      }
+      if (Array.isArray(p.excluded_modes)) setExcludedModes(p.excluded_modes);
+      if (typeof p.easy_mode === 'boolean') setEasyMode(p.easy_mode);
+      if (typeof p.accessible_mode === 'boolean') setAccessibleOnly(p.accessible_mode);
+      if (typeof p.display_name === 'string' && p.display_name) setDisplayName(p.display_name);
+    },
+    [
+      setHasDeutschlandticket,
+      setMaxWalkMeters,
+      setExcludedModes,
+      setEasyMode,
+      setAccessibleOnly,
+      setDisplayName,
+    ]
+  );
+
+  const account = useUserAccount({
+    prefs: { displayName, hasDeutschlandticket, accessibleOnly, maxWalkMeters, excludedModes, easyMode },
+    onProfileLoaded: applyCloudProfile,
+    onRecentSearchesLoaded: setRecentSearches,
+  });
+  const { authUser, savedPlaces, savedTrips, recordRecentSearch } = account;
+
+  const openAuthModal = useCallback(() => {
+    account.activate();
+    setAuthModalOpen(true);
+  }, [account]);
+
+  // Passwort-Reset-Link geöffnet → Konto-Dialog automatisch zeigen
+  useEffect(() => {
+    if (account.recoveryMode) setAuthModalOpen(true);
+  }, [account.recoveryMode]);
 
   const disruptionActive = activeTab === 'disruption';
 
@@ -204,7 +173,6 @@ export default function App() {
             : null
         );
         setDisruption(data.disruption || null);
-        if (data.gbfsMeta) setGbfsMeta(data.gbfsMeta);
         setSelectedRouteId(null);
       } else {
         throw new Error('Empty routes');
@@ -229,207 +197,9 @@ export default function App() {
   };
 
   useEffect(() => {
-    try {
-      localStorage.setItem('klappt_accessible', accessibleOnly ? '1' : '0');
-    } catch {
-      // ignore storage errors
-    }
-  }, [accessibleOnly]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('klappt_dticket', hasDeutschlandticket ? '1' : '0');
-    } catch {
-      // ignore storage errors
-    }
-  }, [hasDeutschlandticket]);
-
-  useEffect(() => {
     document.documentElement.classList.toggle('easy-mode', easyMode);
     return () => document.documentElement.classList.remove('easy-mode');
   }, [easyMode]);
-
-  // Supabase Auth Session & Cloud-Daten laden
-  const loadUserCloudData = useCallback(async (user) => {
-    if (!user) {
-      setProfileHydrated(false);
-      setSavedPlaces([]);
-      return;
-    }
-
-    const [profileRes, placesRes, ticketsRes, searchesRes] = await Promise.all([
-      supabase.from('user_profiles').select('*').eq('user_id', user.id).maybeSingle(),
-      supabase
-        .from('user_saved_places')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: true }),
-      supabase
-        .from('user_tickets')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false })
-        .limit(30),
-      supabase
-        .from('user_recent_searches')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('searched_at', { ascending: false })
-        .limit(12),
-    ]);
-
-    if (profileRes.data) {
-      const p = profileRes.data;
-      if (typeof p.has_deutschlandticket === 'boolean') {
-        setHasDeutschlandticket(p.has_deutschlandticket);
-      }
-      if (typeof p.max_walk_meters === 'number') {
-        setMaxWalkMeters(Math.min(1500, Math.max(150, p.max_walk_meters)));
-      }
-      if (Array.isArray(p.excluded_modes)) {
-        setExcludedModes(p.excluded_modes);
-      }
-      if (typeof p.easy_mode === 'boolean') {
-        setEasyMode(p.easy_mode);
-      }
-      if (typeof p.accessible_mode === 'boolean') {
-        setAccessibleOnly(p.accessible_mode);
-      }
-      if (typeof p.display_name === 'string') {
-        setDisplayName(p.display_name);
-        try {
-          localStorage.setItem('kl_display_name', p.display_name);
-        } catch {}
-      }
-    } else {
-      const initialName = user.user_metadata?.display_name || '';
-      if (initialName) {
-        setDisplayName(initialName);
-        try {
-          localStorage.setItem('kl_display_name', initialName);
-        } catch {}
-      }
-      await supabase.from('user_profiles').upsert(
-        {
-          user_id: user.id,
-          display_name: initialName,
-          has_deutschlandticket: localStorage.getItem('klappt_dticket') === '1',
-          accessible_mode: localStorage.getItem('klappt_accessible') === '1',
-          max_walk_meters: 350,
-          excluded_modes: [],
-          easy_mode: false,
-        },
-        { onConflict: 'user_id' }
-      );
-    }
-
-    if (Array.isArray(placesRes.data)) {
-      setSavedPlaces(placesRes.data);
-    }
-
-    if (Array.isArray(ticketsRes.data)) {
-      setBookedTickets(
-        ticketsRes.data.map((t) => ({
-          id: t.booking_code,
-          dbId: t.id,
-          title: t.title,
-          routeLabel: t.route_label,
-          provider: t.provider,
-          priceEur: Number(t.price_eur) || 0,
-          durationMin: t.duration_min,
-          payment: t.payment,
-          isShared: Boolean(t.is_shared),
-          pickupInfo: t.pickup_info,
-          bookedAt: t.booked_at_label,
-          steps: Array.isArray(t.steps) ? t.steps : [],
-        }))
-      );
-    }
-
-    if (Array.isArray(searchesRes.data)) {
-      const deduped = [];
-      const seen = new Set();
-      for (const row of searchesRes.data) {
-        const key = `${row.from_stop?.id}|${row.to_stop?.id}`;
-        if (!row.from_stop?.id || !row.to_stop?.id || seen.has(key)) continue;
-        seen.add(key);
-        deduped.push({
-          id: row.id,
-          from: row.from_stop,
-          to: row.to_stop,
-          searchedAt: row.searched_at,
-        });
-        if (deduped.length >= 6) break;
-      }
-      setRecentSearches(deduped);
-    }
-
-    setProfileHydrated(true);
-  }, []);
-
-  useEffect(() => {
-    let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      const user = data?.session?.user || null;
-      setAuthUser(user);
-      if (user) loadUserCloudData(user);
-    });
-
-    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
-      const user = session?.user || null;
-      setAuthUser(user);
-      if (event === 'PASSWORD_RECOVERY') {
-        setPasswordRecoveryMode(true);
-        setAuthModalOpen(true);
-      }
-      if (user) {
-        loadUserCloudData(user);
-      } else {
-        setProfileHydrated(false);
-        setSavedPlaces([]);
-        setBookedTickets([]);
-      }
-    });
-
-    return () => {
-      mounted = false;
-      listener?.subscription?.unsubscribe();
-    };
-  }, [loadUserCloudData]);
-
-  // Einstellungen automatisch in Supabase synchronisieren (debounced)
-  useEffect(() => {
-    if (!authUser || !profileHydrated) return;
-    const timer = setTimeout(() => {
-      supabase
-        .from('user_profiles')
-        .upsert(
-          {
-            user_id: authUser.id,
-            display_name: displayName,
-            has_deutschlandticket: hasDeutschlandticket,
-            accessible_mode: accessibleOnly,
-            max_walk_meters: maxWalkMeters,
-            excluded_modes: excludedModes,
-            easy_mode: easyMode,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id' }
-        )
-        .then(() => {});
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [
-    authUser,
-    profileHydrated,
-    displayName,
-    hasDeutschlandticket,
-    accessibleOnly,
-    maxWalkMeters,
-    excludedModes,
-    easyMode,
-  ]);
 
   // Letzte gesuchte Strecken speichern (lokal + Cloud bei Login)
   useEffect(() => {
@@ -459,24 +229,11 @@ export default function App() {
 
     setRecentSearches((prev) => {
       const filtered = prev.filter((item) => `${item.from?.id}|${item.to?.id}` !== key);
-      const next = [entry, ...filtered].slice(0, 6);
-      try {
-        localStorage.setItem('klappt_recent_searches', JSON.stringify(next));
-      } catch {}
-      return next;
+      return [entry, ...filtered].slice(0, 6);
     });
 
-    if (authUser) {
-      supabase
-        .from('user_recent_searches')
-        .insert({
-          user_id: authUser.id,
-          from_stop: entry.from,
-          to_stop: entry.to,
-        })
-        .then(() => {});
-    }
-  }, [fromStop, toStop, authUser]);
+    recordRecentSearch(entry).catch(() => {});
+  }, [fromStop, toStop, recordRecentSearch, setRecentSearches]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -503,7 +260,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const coords = fromStop?.coords || userCoords || [49.4401, 7.7716];
+    const coords = fromStop?.coords || userCoords || KL_CENTER;
     fetch(`/api/gbfs/vehicles?lat=${coords[0]}&lng=${coords[1]}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -511,7 +268,6 @@ export default function App() {
           setLiveVehicles(data.vehicles);
           setHasLiveVehiclesLoaded(true);
         }
-        if (data?.meta) setGbfsMeta(data.meta);
       })
       .catch(() => {});
   }, [fromStop?.id, fromStop?.coords, userCoords]);
@@ -584,11 +340,17 @@ export default function App() {
         : routes.find((r) => r.isPublicTransit)?.name || 'ÖPNV-Verbindung';
     return {
       ...disruption,
-      headline: isCancelled
-        ? `${lineName} fällt aus`
-        : `${lineName} hat +${effectiveDelay} Min Verspätung`,
+      // Ohne übernommene Live-Störung ist das ein selbst eingegebenes Szenario –
+      // das soll auch so klingen und nicht wie eine echte Meldung.
+      headline: selectedLiveIssue
+        ? isCancelled
+          ? `${lineName} fällt aus`
+          : `${lineName} hat +${effectiveDelay} Min Verspätung`
+        : isCancelled
+        ? `Angenommen: ${lineName} fällt aus`
+        : `Angenommen: ${lineName} hat +${effectiveDelay} Min Verspätung`,
       reason: isCancelled
-        ? `Komplettausfall gemeldet · Sofort-Alternativen für ${fromStop?.shortName || 'Start'} → ${toStop?.shortName || 'Ziel'}.`
+        ? `${selectedLiveIssue ? 'Komplettausfall gemeldet' : 'Angenommener Ausfall'} · Sofort-Alternativen für ${fromStop?.shortName || 'Start'} → ${toStop?.shortName || 'Ziel'}.`
         : `Verspätung/Wartezeit +${effectiveDelay} Min · Vergleich Warten vs. schnellere Alternativen.`,
       waitDurationMin,
       alternatives: (disruption.alternatives || []).map((alt) => ({
@@ -668,13 +430,7 @@ export default function App() {
 
     // Falls noch kein Start eingetragen ist, automatisch KL Hbf als Start setzen
     if (!fromStop) {
-      setFromStop({
-        id: 'de:07312:9035',
-        name: 'Kaiserslautern, Hbf',
-        shortName: 'KL Hbf',
-        coords: [49.436263, 7.768253],
-        type: 'stop',
-      });
+      setFromStop(KL_HBF_STOP);
     }
 
     // Endpunkt der betroffenen Linie automatisch auflösen, damit sofort Alternativen erscheinen
@@ -769,14 +525,17 @@ export default function App() {
       return;
     }
 
-    let text = '';
+    let text;
     if (disruptionActive && adjustedDisruption) {
       const best = visibleAlternatives[0] || adjustedDisruption.alternatives?.[0];
-      text = `Störung auf der Strecke von ${fromStop.name} nach ${toStop.name}. ${adjustedDisruption.headline}. Beste Alternative: ${best?.name}, Fahrzeit ${best?.durationMin} Minuten, ${best?.timeSavedMin} Minuten schneller als zu warten. Preis ${best?.priceEur.toFixed(2).replace('.', ',')} Euro.`;
+      text = `Störung auf der Strecke von ${fromStop.name} nach ${toStop.name}. ${adjustedDisruption.headline}.`;
+      if (best) {
+        text += ` Beste Alternative: ${best.name}, Fahrzeit ${best.durationMin} Minuten, ${best.timeSavedMin} Minuten schneller als zu warten. Preis ungefähr ${formatEuro(best.priceEur).replace(' €', '')} Euro.`;
+      }
     } else {
       const best = activeMapRoute || routes[0];
       if (!best) return;
-      text = `Verbindung von ${fromStop.name} nach ${toStop.name}: ${best.name}. Dauer ${best.durationMin} Minuten, Preis ${best.priceEur.toFixed(2).replace('.', ',')} Euro.`;
+      text = `Verbindung von ${fromStop.name} nach ${toStop.name}: ${best.name}. Dauer ${best.durationMin} Minuten, Preis ungefähr ${formatEuro(best.priceEur).replace(' €', '')} Euro.`;
     }
 
     const utterance = new SpeechSynthesisUtterance(text);
@@ -789,74 +548,30 @@ export default function App() {
     window.speechSynthesis.speak(utterance);
   };
 
-  const handleConfirmBooking = (ticket) => {
-    setBookedTickets((prev) => [ticket, ...prev]);
-    if (authUser) {
-      supabase
-        .from('user_tickets')
-        .insert({
-          user_id: authUser.id,
-          booking_code: ticket.id,
-          title: ticket.title,
-          route_label: ticket.routeLabel,
-          provider: ticket.provider || '',
-          price_eur: Number(ticket.priceEur) || 0,
-          duration_min: ticket.durationMin ?? null,
-          payment: ticket.payment || '',
-          is_shared: Boolean(ticket.isShared),
-          pickup_info: ticket.pickupInfo || null,
-          booked_at_label: ticket.bookedAt || '',
-          steps: ticket.steps || [],
-        })
-        .then(() => {});
-    }
-  };
+  const closeDetails = useCallback(() => setDetailsTarget(null), []);
 
-  const handleUpdateDisplayName = async (newName) => {
-    setDisplayName(newName);
-    try {
-      localStorage.setItem('kl_display_name', newName);
-    } catch {}
-    if (authUser) {
-      await supabase
-        .from('user_profiles')
-        .upsert(
-          {
-            user_id: authUser.id,
-            display_name: newName,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id' }
-        );
-    }
-  };
-
-  const handleAddSavedPlace = async ({ label, kind, stop }) => {
-    if (!authUser || !stop) return;
-    const { data, error } = await supabase
-      .from('user_saved_places')
-      .insert({
-        user_id: authUser.id,
+  const handleSaveTrip = (item) => {
+    const from = currentScenario.from;
+    const to = currentScenario.to;
+    const shortId = `merk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    account.saveTrip({
+      id: shortId,
+      sourceId: item.id,
+      title: item.name,
+      routeLabel: `${from?.shortName || from?.name || 'Start'} → ${to?.shortName || to?.name || 'Ziel'}`,
+      provider: item.provider || item.providers?.join(' + ') || '',
+      priceEur: item.priceEur,
+      durationMin: item.durationMin,
+      pickupInfo: item.pickupInfo || item.departure || null,
+      savedAt: formatClockNow(),
+      steps: (item.steps || []).map(({ mode, label, provider, durationMin, priceEur }) => ({
+        mode,
         label,
-        kind,
-        stop_id: stop.id,
-        stop_name: stop.name,
-        stop_short_name: stop.shortName || stop.name,
-        lat: stop.coords?.[0] ?? null,
-        lng: stop.coords?.[1] ?? null,
-        stop_type: stop.type || 'stop',
-      })
-      .select()
-      .single();
-    if (!error && data) {
-      setSavedPlaces((prev) => [...prev, data]);
-    }
-  };
-
-  const handleDeleteSavedPlace = async (placeId) => {
-    if (!authUser) return;
-    setSavedPlaces((prev) => prev.filter((p) => p.id !== placeId));
-    await supabase.from('user_saved_places').delete().eq('id', placeId);
+        provider,
+        durationMin,
+        priceEur,
+      })),
+    });
   };
 
   const handleSelectSavedPlace = (place) => {
@@ -885,91 +600,30 @@ export default function App() {
         easyMode ? 'easy-mode' : ''
       }`}
     >
-      {/* KLappt Brand Header */}
-      <header className="z-[500] shrink-0 border-b border-[#d7e2ee] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 lg:px-6">
-          <div className="flex items-center gap-3">
-            <img
-              src="/klappt-icon.svg"
-              alt="KLappt Logo"
-              className="h-12 w-12 shrink-0 object-contain"
-            />
-            <span className="h-8 w-px bg-[#d7e2ee]" aria-hidden="true" />
-            <img
-              src="/klappt-header.svg"
-              alt="KLappt – Ko-Mobilität Kaiserslautern"
-              className="h-12 w-auto object-contain sm:h-14"
-            />
-          </div>
+      <AppHeader
+        isSpeaking={isSpeaking}
+        onSpeak={handleSpeak}
+        easyMode={easyMode}
+        onToggleEasyMode={() => setEasyMode((v) => !v)}
+        showTestButton={DEMO_MODE}
+        testActive={Boolean(testDisruption)}
+        onToggleTest={handleToggleTestDisruption}
+        authUser={authUser}
+        displayName={displayName}
+        onOpenAccount={openAuthModal}
+      />
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleSpeak}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
-                isSpeaking
-                  ? 'border-[#042449] bg-[#042449] text-white'
-                  : 'border-[#d7e2ee] bg-white text-[#042449] hover:bg-[#f4f7fa]'
-              }`}
-            >
-              {isSpeaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-              <span>{isSpeaking ? 'Stopp' : 'Vorlesen'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setEasyMode((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
-                easyMode
-                  ? 'border-[#042449] bg-[#042449] text-white'
-                  : 'border-[#d7e2ee] bg-white text-[#042449] hover:bg-[#f4f7fa]'
-              }`}
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span>Große Schrift</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleTestDisruption}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition ${
-                testDisruption
-                  ? 'border-[#d81920] bg-[#d81920] text-white hover:bg-[#b8141a]'
-                  : 'border-[#d7e2ee] bg-white text-[#042449] hover:bg-[#f4f7fa]'
-              }`}
-              title="Test-Zugverspätung bei Kaiserslautern erzeugen oder beenden"
-            >
-              <AlertTriangle className="h-3.5 w-3.5" />
-              <span>{testDisruption ? 'Test beenden' : 'Tests'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition ${
-                authUser
-                  ? 'border-[#042449] bg-[#042449] text-white hover:bg-[#0a366b]'
-                  : 'border-[#042449] bg-white text-[#042449] hover:bg-[#eef3f8]'
-              }`}
-              title={authUser ? 'Mein Konto & gespeicherte Orte' : 'Anmelden oder Registrieren'}
-            >
-              {authUser ? (
-                <>
-                  <UserCheck className="h-3.5 w-3.5" />
-                  <span className="max-w-[110px] truncate">
-                    {displayName || authUser.email?.split('@')[0] || 'Konto'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <User className="h-3.5 w-3.5" />
-                  <span>Anmelden</span>
-                </>
-              )}
-            </button>
-          </div>
+      {account.lastError && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900"
+        >
+          <span>{account.lastError}</span>
+          <button type="button" onClick={account.clearError} className="font-medium underline">
+            OK
+          </button>
         </div>
-      </header>
+      )}
 
       {/* Full-bleed Split Layout */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
@@ -985,7 +639,7 @@ export default function App() {
               { id: 'routes', label: 'Verbindungen' },
               { id: 'disruption', label: 'Ausgefallen?' },
               { id: 'departures', label: 'Abfahrten' },
-              { id: 'tickets', label: `Tickets (${bookedTickets.length})` },
+              { id: 'tickets', label: `Gemerkt (${savedTrips.length})` },
             ].map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -1264,9 +918,7 @@ export default function App() {
                             Laufbar bis
                           </span>
                           <span className="tabular font-semibold text-[#042449]">
-                            {maxWalkMeters >= 1000
-                              ? `${(maxWalkMeters / 1000).toFixed(2).replace('.', ',')} km`
-                              : `${maxWalkMeters} m`}
+                            {formatDistance(maxWalkMeters)}
                           </span>
                         </div>
                         <input
@@ -1339,6 +991,11 @@ export default function App() {
                       onSelectDisruption={handleSelectLiveDisruption}
                       injectedTestDisruption={testDisruption}
                     />
+                    <Suspense
+                      fallback={
+                        <div className="px-4 py-3 text-xs text-neutral-500">Lade Fahrgemeinschaften…</div>
+                      }
+                    >
                     <LiveSharedRides
                       fromStop={fromStop}
                       toStop={toStop}
@@ -1358,7 +1015,9 @@ export default function App() {
                             })`
                           : adjustedDisruption?.headline || ''
                       }
+                      onActivate={account.activate}
                     />
+                    </Suspense>
                   </>
                 )}
 
@@ -1460,105 +1119,18 @@ export default function App() {
                         </div>
 
                         <div className="divide-y divide-neutral-200">
-                          {visibleAlternatives.map((alt) => {
-                            const isSelected = activeMapRoute?.id === alt.id;
-                            return (
-                              <div
-                                key={alt.id}
-                                onClick={() => setSelectedRouteId(alt.id)}
-                                className={`cursor-pointer px-4 py-3.5 transition ${
-                                  isSelected
-                                    ? 'border-l-[3px] border-l-neutral-900 bg-neutral-50/90'
-                                    : 'border-l-[3px] border-l-transparent hover:bg-neutral-50/50'
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-3">
-                                  <div className="min-w-0">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span
-                                        className="inline-block h-2 w-2 rounded-full"
-                                        style={{ backgroundColor: alt.color }}
-                                      />
-                                      <span className="text-sm font-semibold text-neutral-900">
-                                        {alt.name}
-                                      </span>
-                                    </div>
-                                    <p className="mt-0.5 text-xs text-neutral-600">
-                                      {alt.pickupInfo}
-                                    </p>
-                                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                                      <span className="font-semibold text-emerald-700">
-                                        {alt.timeSavedMin} Min schneller
-                                      </span>
-                                      {alt.type === 'shared-ride' && (
-                                        <span className="text-neutral-600">
-                                          · {alt.seatsTaken}/{alt.seatsTotal} Plätze belegt
-                                        </span>
-                                      )}
-                                      {alt.accessible && (
-                                        <span className="inline-flex items-center gap-0.5 text-neutral-600">
-                                          · <Accessibility className="h-3 w-3" /> Barrierearm
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  <div className="tabular shrink-0 text-right">
-                                    <div className="text-sm font-semibold text-neutral-900">
-                                      {alt.durationMin} Min
-                                    </div>
-                                    <div className="text-sm font-semibold text-neutral-900">
-                                      {alt.priceDisclaimer ? 'ca. ' : ''}
-                                      {alt.priceEur === 0
-                                        ? '0,00 €'
-                                        : `${alt.priceEur.toFixed(2).replace('.', ',')} €`}
-                                    </div>
-                                    {alt.normalPriceEur && (
-                                      <div className="text-[11px] text-neutral-400 line-through">
-                                        ca. {alt.normalPriceEur.toFixed(2).replace('.', ',')} €
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {alt.priceDisclaimer && (
-                                  <p className="mt-1 text-[11px] text-neutral-500">
-                                    {alt.priceDisclaimer}
-                                  </p>
-                                )}
-
-                                <div className="mt-2.5 flex items-center justify-between gap-2">
-                                  <span className="text-[11px] text-neutral-500">
-                                    {alt.provider}
-                                  </span>
-                                  {alt.bookingType === 'deeplink' && alt.deeplinkUrl ? (
-                                    <a
-                                      href={alt.deeplinkUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
-                                      className="inline-flex items-center gap-1 rounded-md border border-neutral-900 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800"
-                                    >
-                                      <span>{alt.deeplinkLabel || 'In Uber öffnen'}</span>
-                                      <ExternalLink className="h-3 w-3" />
-                                    </a>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setSelectedRouteId(alt.id);
-                                        setBookingTarget(alt);
-                                      }}
-                                      className="rounded-md bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800"
-                                    >
-                                      Buchen
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
+                          {visibleAlternatives.map((alt) => (
+                            <AlternativeCard
+                              key={alt.id}
+                              alt={alt}
+                              isSelected={activeMapRoute?.id === alt.id}
+                              onSelect={() => setSelectedRouteId(alt.id)}
+                              onOpenDetails={() => {
+                                setSelectedRouteId(alt.id);
+                                setDetailsTarget(alt);
+                              }}
+                            />
+                          ))}
                         </div>
                       </>
                     ) : null}
@@ -1580,9 +1152,7 @@ export default function App() {
                         Strecke ({walkOnlyInfo.distanceMeters} m) liegt innerhalb deiner
                         Laufbar-Grenze von{' '}
                         <strong>
-                          {walkOnlyInfo.maxWalkMeters >= 1000
-                            ? `${(walkOnlyInfo.maxWalkMeters / 1000).toFixed(2).replace('.', ',')} km`
-                            : `${walkOnlyInfo.maxWalkMeters} m`}
+                          {formatDistance(walkOnlyInfo.maxWalkMeters)}
                         </strong>{' '}
                         – es wird nur der Fußweg angezeigt.
                       </div>
@@ -1615,192 +1185,23 @@ export default function App() {
 
                     {!loadingTrips && !tripError && visibleRoutes.length > 0 && (
                       <div className="divide-y divide-neutral-200">
-                        {visibleRoutes.map((route) => {
-                          const isSelected = activeMapRoute?.id === route.id;
-                          return (
-                            <div
-                              key={route.id}
-                              onClick={() => setSelectedRouteId(route.id)}
-                              className={`cursor-pointer px-4 py-3.5 transition ${
-                                isSelected
-                                  ? 'border-l-[3px] border-l-[#d81920] bg-[#f4f7fa]'
-                                  : 'border-l-[3px] border-l-transparent hover:bg-[#f4f7fa]/60'
-                              }`}
-                            >
-                              {/* Top Timetable Row */}
-                              <div className="flex items-baseline justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span
-                                    className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm"
-                                    style={{ backgroundColor: route.color }}
-                                  />
-                                  <h3 className="truncate text-sm font-semibold text-neutral-900">
-                                    {route.name}
-                                  </h3>
-                                </div>
-                                <div className="tabular flex shrink-0 items-baseline gap-2.5">
-                                  <span className="text-sm font-semibold text-neutral-900">
-                                    {route.durationMin} Min
-                                  </span>
-                                  <span className="flex items-baseline gap-1.5 text-sm font-semibold text-neutral-900">
-                                    {route.dticketApplied && route.originalPriceEur > route.priceEur && (
-                                      <span className="text-[11px] font-normal text-neutral-400 line-through">
-                                        {route.originalPriceEur.toFixed(2).replace('.', ',')} €
-                                      </span>
-                                    )}
-                                    <span className={route.dticketApplied ? 'text-emerald-700' : ''}>
-                                      {route.priceDisclaimer ? 'ca. ' : ''}
-                                      {route.priceEur.toFixed(2).replace('.', ',')} €
-                                    </span>
-                                  </span>
-                                </div>
-                              </div>
-
-                              {/* Meta Line */}
-                              <div className="tabular mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-neutral-500">
-                                <span>{route.departure}</span>
-                                <span>·</span>
-                                <span>
-                                  {route.transfers === 0
-                                    ? 'Direkt'
-                                    : `${route.transfers} Umstieg${route.transfers > 1 ? 'e' : ''}`}
-                                </span>
-                                {route.delayMin > 0 && (
-                                  <span className="font-semibold text-amber-700">
-                                    · +{route.delayMin} Min
-                                  </span>
-                                )}
-                                {route.accessible && (
-                                  <span className="inline-flex items-center gap-0.5">
-                                    · <Accessibility className="h-3 w-3" /> Barrierearm
-                                  </span>
-                                )}
-                              </div>
-
-                              {route.priceDisclaimer && (
-                                <p className="mt-1 text-[11px] text-neutral-500">
-                                  {route.priceDisclaimer}
-                                </p>
-                              )}
-
-                              {route.alerts && route.alerts.length > 0 && (
-                                <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                                  <span>{route.alerts[0]}</span>
-                                </div>
-                              )}
-
-                              {accessibleOnly &&
-                                route.accessibilityHints &&
-                                route.accessibilityHints.length > 0 && (
-                                  <div className="mt-2 flex items-start gap-1.5 rounded-md border border-sky-200 bg-sky-50/80 px-2.5 py-1.5 text-[11px] text-sky-900">
-                                    <Accessibility className="mt-0.5 h-3 w-3 shrink-0 text-sky-700" />
-                                    <span>{route.accessibilityHints.join(' · ')}</span>
-                                  </div>
-                                )}
-
-                              {/* Kompakter Fahrzeugketten-Überblick bei mehreren Abschnitten */}
-                              {route.steps.length > 1 && (
-                                <div className="mt-2.5 flex flex-wrap items-center gap-1">
-                                  {route.steps.map((st, idx) => {
-                                    const ms = getModeStyle(st.mode, st.provider);
-                                    return (
-                                      <span key={idx} className="inline-flex items-center gap-1">
-                                        <span
-                                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${ms.bgClass}`}
-                                        >
-                                          <ModeIcon mode={st.mode} className="h-3 w-3 shrink-0" />
-                                          <span>{ms.label}</span>
-                                          <span className="tabular opacity-75">{st.durationMin}m</span>
-                                        </span>
-                                        {idx < route.steps.length - 1 && (
-                                          <span className="text-[10px] text-neutral-400">→</span>
-                                        )}
-                                      </span>
-                                    );
-                                  })}
-                                </div>
-                              )}
-
-                              {/* Step Timeline mit farbigen Abschnitts-Indikatoren passend zur Karte */}
-                              <div className="mt-2.5 space-y-1.5 border-l-2 border-neutral-200 pl-3">
-                                {route.steps.map((st, idx) => {
-                                  const ms = getModeStyle(st.mode, st.provider);
-                                  return (
-                                    <div
-                                      key={idx}
-                                      className="flex items-center justify-between gap-2 text-xs text-neutral-700"
-                                    >
-                                      <span className="flex min-w-0 items-center gap-1.5">
-                                        <span
-                                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white"
-                                          style={{ backgroundColor: ms.color }}
-                                          title={ms.label}
-                                        >
-                                          <ModeIcon mode={st.mode} className="h-3 w-3" />
-                                        </span>
-                                        <span className="truncate">{st.label}</span>
-                                      </span>
-                                      <span className="tabular shrink-0 text-[11px] text-neutral-500">
-                                        {st.delayMin > 0 && (
-                                          <span className="mr-1 font-medium text-amber-700">
-                                            +{st.delayMin}m
-                                          </span>
-                                        )}
-                                        {st.durationMin} Min
-                                      </span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              {/* Action Footer */}
-                              <div className="mt-3 flex items-center justify-between gap-2">
-                                <span className="truncate text-[11px] text-neutral-400">
-                                  {route.source === 'intermodal-chain' && (
-                                    <span className="mr-1.5 rounded bg-teal-50 px-1.5 py-0.5 font-medium text-teal-800">
-                                      Mobilitätskette
-                                    </span>
-                                  )}
-                                  {route.dticketApplied && (
-                                    <span className="mr-1.5 rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-800">
-                                      {route.dticketLabel || 'D-Ticket'}
-                                    </span>
-                                  )}
-                                  {route.providers.join(' · ')}
-                                </span>
-                                {route.isWalkOnly ? (
-                                  <span className="text-xs font-medium text-emerald-700">
-                                    Direkt zu Fuß
-                                  </span>
-                                ) : route.bookingType === 'deeplink' && route.deeplinkUrl ? (
-                                  <a
-                                    href={route.deeplinkUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#042449] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#0a366b]"
-                                  >
-                                    <span>{route.deeplinkLabel || 'In Uber buchen'}</span>
-                                    <ExternalLink className="h-3 w-3" />
-                                  </a>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedRouteId(route.id);
-                                      setBookingTarget(route);
-                                    }}
-                                    className="shrink-0 rounded-md bg-[#042449] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#0a366b]"
-                                  >
-                                    Buchen
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
+                        {visibleRoutes.map((route) => (
+                          <RouteCard
+                            key={route.id}
+                            route={route}
+                            isSelected={activeMapRoute?.id === route.id}
+                            accessibleOnly={accessibleOnly}
+                            onSelect={() => setSelectedRouteId(route.id)}
+                            onOpenDetails={() => {
+                              setSelectedRouteId(route.id);
+                              setDetailsTarget(route);
+                            }}
+                          />
+                        ))}
+                        <p className="px-4 py-3 text-[11px] text-neutral-500">
+                          Alle Preise sind Schätzungen. Verbindlich ist der Preis beim jeweiligen
+                          Anbieter.
+                        </p>
                       </div>
                     )}
                   </div>
@@ -1813,57 +1214,11 @@ export default function App() {
             )}
 
             {activeTab === 'tickets' && (
-              <div className="p-4">
-                {bookedTickets.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-neutral-300 py-10 text-center">
-                    <Ticket className="mx-auto h-7 w-7 text-neutral-300" />
-                    <p className="mt-2 text-sm font-medium text-neutral-700">
-                      Noch keine Buchung aktiv
-                    </p>
-                    <p className="mt-1 text-xs text-neutral-500">
-                      Gebuchte Fahrscheine und Entsperrcodes erscheinen hier.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {bookedTickets.map((t) => (
-                      <div
-                        key={t.id}
-                        className="rounded-lg border border-neutral-200 bg-white p-3.5"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="tabular text-[11px] font-medium text-emerald-700">
-                              Aktiv · gebucht {t.bookedAt} Uhr
-                            </p>
-                            <h3 className="mt-0.5 text-sm font-semibold text-neutral-900">
-                              {t.title}
-                            </h3>
-                            <p className="text-xs text-neutral-600">{t.routeLabel}</p>
-                            {t.pickupInfo && (
-                              <p className="mt-1 text-xs text-neutral-500">{t.pickupInfo}</p>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 flex-col items-center rounded border border-neutral-200 bg-neutral-50 p-1.5">
-                            <QrCode className="h-11 w-11 text-neutral-900" />
-                            <span className="tabular mt-0.5 font-mono text-[10px] font-semibold text-neutral-700">
-                              {t.id}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="tabular mt-2.5 flex items-center justify-between border-t border-neutral-100 pt-2 text-xs text-neutral-500">
-                          <span>{t.payment}</span>
-                          <span className="font-semibold text-neutral-900">
-                            {t.priceEur === 0
-                              ? '0,00 €'
-                              : `${t.priceEur.toFixed(2).replace('.', ',')} €`}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <SavedTripsTab
+                trips={savedTrips}
+                onRemove={account.removeTrip}
+                isLoggedIn={Boolean(authUser)}
+              />
             )}
           </div>
         </aside>
@@ -1879,37 +1234,42 @@ export default function App() {
                 (!accessibleOnly || (v.type !== 'bike' && v.type !== 'scooter'))
             )}
             hasLiveVehiclesLoaded={hasLiveVehiclesLoaded}
-            gbfsMeta={gbfsMeta}
             disruptionActive={disruptionActive}
             easyMode={easyMode}
           />
         </main>
       </div>
 
-      <BookingModal
-        item={bookingTarget}
+      <TripDetailsModal
+        item={detailsTarget}
         scenario={currentScenario}
-        onClose={() => setBookingTarget(null)}
-        onConfirmBooking={handleConfirmBooking}
+        hasDeutschlandticket={hasDeutschlandticket}
+        isSaved={Boolean(detailsTarget && savedTrips.some((t) => t.sourceId === detailsTarget.id))}
+        onSave={handleSaveTrip}
+        onClose={closeDetails}
       />
 
-      <AuthModal
-        open={authModalOpen}
-        onClose={() => {
-          setAuthModalOpen(false);
-          setPasswordRecoveryMode(false);
-        }}
-        user={authUser}
-        recoveryMode={passwordRecoveryMode}
-        onClearRecovery={() => setPasswordRecoveryMode(false)}
-        displayName={displayName}
-        onUpdateDisplayName={handleUpdateDisplayName}
-        savedPlaces={savedPlaces}
-        onAddSavedPlace={handleAddSavedPlace}
-        onDeleteSavedPlace={handleDeleteSavedPlace}
-        onSelectSavedPlace={handleSelectSavedPlace}
-        biasCoords={fromStop?.coords || userCoords}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            open={authModalOpen}
+            onClose={() => {
+              setAuthModalOpen(false);
+              account.setRecoveryMode(false);
+            }}
+            user={authUser}
+            recoveryMode={account.recoveryMode}
+            onClearRecovery={() => account.setRecoveryMode(false)}
+            displayName={displayName}
+            onUpdateDisplayName={setDisplayName}
+            savedPlaces={savedPlaces}
+            onAddSavedPlace={account.addSavedPlace}
+            onDeleteSavedPlace={account.deleteSavedPlace}
+            onSelectSavedPlace={handleSelectSavedPlace}
+            biasCoords={fromStop?.coords || userCoords}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

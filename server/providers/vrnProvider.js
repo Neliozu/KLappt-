@@ -1,3 +1,5 @@
+import { USER_AGENT } from '../config.js';
+import { haversineKm as rawHaversineKm } from '../geo.js';
 import { estimateTransitFareEur } from './fareEstimator.js';
 import { fetchStreetRoute } from './streetRouter.js';
 
@@ -10,7 +12,7 @@ async function fetchVrnJson(url, timeoutMs = 7000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`VRN HTTP ${res.status}`);
@@ -88,24 +90,7 @@ function isLongDistanceVrnLeg(leg) {
   return cls === 0 && /\b(ice|ic|ec|tgv|rj|flx)\b/.test(name);
 }
 
-function haversineKm(c1, c2) {
-  if (!c1 || !c2 || c1.length < 2 || c2.length < 2) return 2.5;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const R = 6371;
-  const dLat = toRad(c2[0] - c1[0]);
-  const dLon = toRad(c2[1] - c1[1]);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(c1[0])) * Math.cos(toRad(c2[0])) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function estimateVrnPrice(distanceKm) {
-  if (distanceKm <= 2.2) return 2.1; // Kurzstrecke
-  if (distanceKm <= 10) return 2.9; // Preisstufe 2 (Stadtgebiet KL)
-  if (distanceKm <= 22) return 4.6; // Regional VRN
-  return 6.8;
-}
+const haversineKm = (c1, c2) => rawHaversineKm(c1, c2, 2.5);
 
 const KL_CENTER_COORDS = [49.4401, 7.7716];
 

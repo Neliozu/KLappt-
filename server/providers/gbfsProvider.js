@@ -1,3 +1,5 @@
+import { USER_AGENT } from '../config.js';
+import { haversineMeters as rawHaversineMeters } from '../geo.js';
 import { fetchStreetRoute, flattenStepPaths } from './streetRouter.js';
 
 const GBFS_FEEDS = {
@@ -38,23 +40,16 @@ function inKaiserslautern(lat, lon) {
   );
 }
 
-function haversineMeters(c1, c2) {
-  if (!c1 || !c2 || c1.length < 2 || c2.length < 2) return 999999;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const R = 6371000;
-  const dLat = toRad(c2[0] - c1[0]);
-  const dLon = toRad(c2[1] - c1[1]);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(c1[0])) * Math.cos(toRad(c2[0])) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
+const haversineMeters = (c1, c2) => rawHaversineMeters(c1, c2) ?? 999999;
 
 async function fetchJson(url, timeoutMs = 3800) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      signal: controller.signal,
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {

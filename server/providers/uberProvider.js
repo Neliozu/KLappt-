@@ -1,20 +1,11 @@
+import { haversineKm as rawHaversineKm } from '../geo.js';
 import { fetchStreetRoute } from './streetRouter.js';
 
 const DRIVER_WAIT_MIN = 5; // Pauschale 4–6 Min Wartezeit für Fahrer
 const BASE_FARE_EUR = 2.5;
 const PER_KM_EUR = 1.9;
 
-function haversineKm(c1, c2) {
-  if (!c1 || !c2 || c1.length < 2 || c2.length < 2) return 2.5;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const R = 6371;
-  const dLat = toRad(c2[0] - c1[0]);
-  const dLon = toRad(c2[1] - c1[1]);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(c1[0])) * Math.cos(toRad(c2[0])) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
+const haversineKm = (c1, c2) => rawHaversineKm(c1, c2, 2.5);
 
 export function buildUberDeeplink(from, to) {
   const [fromLat, fromLng] = from.coords;
@@ -51,8 +42,6 @@ export async function getUberEstimate(from, to) {
 
   const totalDurationMin = driveMin + DRIVER_WAIT_MIN;
   const priceEur = Number((BASE_FARE_EUR + PER_KM_EUR * distanceKm).toFixed(2));
-  const sharedSeats = 4;
-  const sharedPriceEur = Number((priceEur / 3.5).toFixed(2));
   const deeplinkUrl = buildUberDeeplink(from, to);
   const distLabel = `${distanceKm.toFixed(1).replace('.', ',')} km`;
 
@@ -68,7 +57,7 @@ export async function getUberEstimate(from, to) {
     waitMin: DRIVER_WAIT_MIN,
     distanceKm: Number(distanceKm.toFixed(2)),
     priceEur,
-    priceDisclaimer: 'Geschätzt – Live-Preis in der Uber-App',
+    priceDisclaimer: 'Grobe Schätzung (Grundpreis + km) – der echte Preis steht in der Uber-App',
     transfers: 0,
     accessible: true,
     co2Grams: Math.round(distanceKm * 135),
@@ -109,8 +98,6 @@ export async function getUberEstimate(from, to) {
     waitMin: DRIVER_WAIT_MIN,
     totalDurationMin,
     priceEur,
-    sharedPriceEur,
-    sharedSeats,
     deeplinkUrl,
     routingSource,
     path,

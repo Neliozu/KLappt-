@@ -1,8 +1,10 @@
+import { USER_AGENT } from '../config.js';
+import { haversineKm as rawHaversineKm } from '../geo.js';
 import { estimateTransitFareEur } from './fareEstimator.js';
 
 const TRANSITOUS_BASE = 'https://api.transitous.org/api/v1';
 const HEADERS = {
-  'User-Agent': 'Ko-Mobilitaet-KL-Hackathon/1.0 (https://github.com/ko-mobilitaet-kl)',
+  'User-Agent': USER_AGENT,
   Accept: 'application/json',
 };
 
@@ -66,24 +68,7 @@ function calcDelayMin(plannedIso, estimatedIso) {
   return Math.round((e - p) / 60000);
 }
 
-function haversineKm(c1, c2) {
-  if (!c1 || !c2 || c1.length < 2 || c2.length < 2) return 10;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const R = 6371;
-  const dLat = toRad(c2[0] - c1[0]);
-  const dLon = toRad(c2[1] - c1[1]);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(c1[0])) * Math.cos(toRad(c2[0])) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function estimateRailPrice(distKm) {
-  if (distKm <= 10) return 2.9;
-  if (distKm <= 25) return 5.2;
-  if (distKm <= 50) return 9.8;
-  return 16.5;
-}
+const haversineKm = (c1, c2) => rawHaversineKm(c1, c2, 10);
 
 async function fetchTransitous(path, timeoutMs = 3500) {
   const controller = new AbortController();
@@ -284,16 +269,6 @@ function mapTransitousLegMode(mode) {
   return 'bus';
 }
 
-function estimateTransitPrice(distKm, hasRail) {
-  if (!hasRail) {
-    if (distKm <= 2.2) return 2.1;
-    if (distKm <= 10) return 2.9;
-    if (distKm <= 22) return 4.6;
-    return 6.8;
-  }
-  return estimateRailPrice(distKm);
-}
-
 export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}) {
   const {
     timeMode = 'now',
@@ -461,7 +436,8 @@ export async function getRegionalTrainTrips(from, to, maxTrips = 4, options = {}
       extraPriceEur: 0,
       dticketCovered: !hasLongDistance,
       transfers,
-      accessible: true,
+      // Nur als barrierearm markieren, wenn auch mit Rollstuhl-Profil geroutet wurde
+      accessible: Boolean(accessible),
       accessibilityHints: accessible
         ? ['Stufenarme Fußwege (Rollstuhl-Profil) · Einstiegshilfe am Bahnhof ggf. anmelden']
         : [],

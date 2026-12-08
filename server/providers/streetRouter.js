@@ -1,3 +1,4 @@
+import { USER_AGENT } from '../config.js';
 const FOSSGIS_PROFILES = {
   foot: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot',
   bike: 'https://routing.openstreetmap.de/routed-bike/route/v1/bike',
@@ -29,7 +30,7 @@ async function queryOsrmUrl(url, timeoutMs = 2600) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'KLappt-Kaiserslautern/1.0' },
+      headers: { 'User-Agent': USER_AGENT },
       signal: controller.signal,
     });
     if (!res.ok) return null;

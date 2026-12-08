@@ -1,13 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import StopSearchInput from './StopSearchInput';
 
-const DEFAULT_DEPARTURE_STOP = {
-  id: 'de:07312:9035',
-  name: 'Kaiserslautern, Hbf',
-  shortName: 'KL Hbf',
-  coords: [49.436263, 7.768253],
-};
+import { KL_HBF_STOP as DEFAULT_DEPARTURE_STOP } from '../lib/constants';
 
 export default function DepartureBoard({ stop, biasCoords = null }) {
   const [selectedStop, setSelectedStop] = useState(stop || DEFAULT_DEPARTURE_STOP);
@@ -18,22 +13,29 @@ export default function DepartureBoard({ stop, biasCoords = null }) {
   const [error, setError] = useState('');
   const [fetchedAt, setFetchedAt] = useState('');
 
+  // Neuer Start in der Routensuche → Abfahrtsmonitor übernimmt die Haltestelle
   useEffect(() => {
-    if (stop?.id) {
-      setSelectedStop(stop);
-    }
-  }, [stop?.id, stop?.name]);
+    if (stop?.id) setSelectedStop(stop);
+  }, [stop]);
+
+  const requestRef = useRef(null);
 
   const activeStopId = selectedStop?.id || DEFAULT_DEPARTURE_STOP.id;
 
   const loadDepartures = useCallback(async () => {
+    // Ältere, noch laufende Anfrage abbrechen – sonst kann eine langsame Antwort
+    // für die vorherige Haltestelle die aktuelle überschreiben.
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoading(true);
     setError('');
     try {
       const apiMode = modeFilter === 'trains' ? 'trains' : 'all';
       const limit = modeFilter === 'buses' ? 30 : 18;
       const res = await fetch(
-        `/api/departures?stopId=${encodeURIComponent(activeStopId)}&mode=${apiMode}&limit=${limit}`
+        `/api/departures?stopId=${encodeURIComponent(activeStopId)}&mode=${apiMode}&limit=${limit}`,
+        { signal: controller.signal }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -51,12 +53,15 @@ export default function DepartureBoard({ stop, biasCoords = null }) {
       setFetchedAt(
         new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
       );
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
       setError('Abfahrten konnten nicht geladen werden.');
     } finally {
-      setLoading(false);
+      if (requestRef.current === controller) setLoading(false);
     }
   }, [activeStopId, modeFilter]);
+
+  useEffect(() => () => requestRef.current?.abort(), []);
 
   useEffect(() => {
     loadDepartures();

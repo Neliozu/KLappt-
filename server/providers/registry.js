@@ -1,3 +1,5 @@
+import { haversineKm as rawHaversineKm } from '../geo.js';
+import { fetchStreetRoute } from './streetRouter.js';
 import { searchVrnStops, getVrnDepartures, getVrnTrips } from './vrnProvider.js';
 import { getUberEstimate } from './uberProvider.js';
 import {
@@ -83,8 +85,6 @@ export function applyTimeWindowLabel(routes, timeMode, dateTime) {
   });
 }
 
-import { fetchStreetRoute } from './streetRouter.js';
-
 export async function buildWalkOnlyResult(from, to, distanceMeters, maxWalkMeters) {
   const routed =
     from?.coords && to?.coords ? await fetchStreetRoute('foot', from.coords, to.coords, 2000) : null;
@@ -139,17 +139,7 @@ export async function buildWalkOnlyResult(from, to, distanceMeters, maxWalkMeter
   };
 }
 
-function haversineKm(c1, c2) {
-  if (!c1 || !c2 || c1.length < 2 || c2.length < 2) return 2.5;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const R = 6371;
-  const dLat = toRad(c2[0] - c1[0]);
-  const dLon = toRad(c2[1] - c1[1]);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(c1[0])) * Math.cos(toRad(c2[0])) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
+const haversineKm = (c1, c2) => rawHaversineKm(c1, c2, 2.5);
 
 /**
  * Kombiniert Live-GBFS-2.3-Fahrzeuge (VRNnextbike & Dott), OSRM/Uber & SWK-Notfall-Alternativen.
@@ -170,7 +160,6 @@ export function buildMultimodalComplements(
   const uberDriveMin = uberData?.driveMin || Math.max(3, uberTotalMin - 5);
   const uberWaitMin = uberData?.waitMin || 5;
   const uberPrice = uberData?.priceEur || Number((2.5 + 1.9 * distKm).toFixed(2));
-  const sharedPrice = uberData?.sharedPriceEur || Number((uberPrice / 3.5).toFixed(2));
 
   const directPath =
     uberData?.path && uberData.path.length >= 2
@@ -233,37 +222,6 @@ export function buildMultimodalComplements(
     ? []
     : [
         {
-          id: 'dyn-alt-uber-shared',
-          type: 'shared-ride',
-          badge: 'Uber Shared · 3 Mitfahrer',
-          name: `Uber Shared Ride → ${to?.shortName || 'Ziel'}`,
-          provider: 'Uber (Deeplink)',
-          durationMin: uberTotalMin,
-          timeSavedMin: Math.max(5, waitDurationMin - uberTotalMin),
-          priceEur: sharedPrice,
-          normalPriceEur: uberPrice,
-          priceDisclaimer: 'Geschätzt – Live-Preis in der Uber-App',
-          seatsTaken: 3,
-          seatsTotal: 4,
-          accessible: true,
-          pickupInfo: `~${uberWaitMin} Min Wartezeit + ${uberDriveMin} Min Fahrt (${distKm.toFixed(1).replace('.', ',')} km) · 3 Mitfahrer gefunden`,
-          color: '#042449',
-          bookingType: 'deeplink',
-          deeplinkUrl: uberData?.deeplinkUrl,
-          deeplinkLabel: 'In Uber öffnen',
-          steps: [
-            {
-              mode: 'shared',
-              label: `Uber Shared (${distKm.toFixed(1).replace('.', ',')} km via OSRM) mit 3 Mitfahrern`,
-              provider: 'Uber',
-              durationMin: uberTotalMin,
-              priceEur: sharedPrice,
-              path: directPath,
-            },
-          ],
-          path: directPath,
-        },
-        {
           id: 'dyn-alt-uber-direct',
           type: 'uber',
           badge: 'UberX Direkt',
@@ -272,7 +230,7 @@ export function buildMultimodalComplements(
           durationMin: uberTotalMin,
           timeSavedMin: Math.max(5, waitDurationMin - uberTotalMin),
           priceEur: uberPrice,
-          priceDisclaimer: 'Geschätzt – Live-Preis in der Uber-App',
+          priceDisclaimer: 'Grobe Schätzung (Grundpreis + km) – der echte Preis steht in der Uber-App',
           accessible: true,
           pickupInfo: `~${uberWaitMin} Min Fahrer-Wartezeit + ${uberDriveMin} Min Fahrzeit (OSRM)`,
           color: '#334155',
@@ -294,32 +252,32 @@ export function buildMultimodalComplements(
       ];
 
   const disruption = {
-    headline: `${transitRoutes[0]?.name || 'ÖPNV-Verbindung'} hat +22 Min Verspätung`,
+    headline: `Szenario: ${transitRoutes[0]?.name || 'ÖPNV-Verbindung'} hat +22 Min Verspätung`,
+    isScenario: true,
     reason: `Live-Ausgleich für ${from?.shortName || 'Start'} → ${to?.shortName || 'Ziel'} · Nächste reguläre Verbindung erst in ${waitDurationMin} Min am Ziel.`,
     waitDurationMin,
-    affectedUsersCount: Math.min(32, Math.max(8, Math.round(distKm * 5) + 9)),
     alternatives: [
       ...uberAlternatives,
       ...gbfsAlternatives,
       {
         id: 'dyn-alt-accessible',
         type: 'accessible-taxi',
-        badge: 'Barrierefrei · Mobilitätsgarantie',
-        name: 'Barrierefreies Taxi (VRN-/DB-Garantie)',
-        provider: 'Taxi KL · VRN-/DB-Mobilitätsgarantie',
+        badge: 'Taxi · barrierefrei anfragen',
+        name: 'Taxi (rollstuhlgerecht vorbestellen)',
+        provider: 'Örtliches Taxiunternehmen',
         durationMin: uberDriveMin + 4,
         timeSavedMin: Math.max(4, waitDurationMin - (uberDriveMin + 4)),
         priceEur: Number((4.2 + distKm * 2.3).toFixed(2)),
         priceDisclaimer:
-          'Richtpreis (Vorlage) – bei ≥ 20 Min Verspätung/Ausfall über VRN-/DB-Mobilitätsgarantie erstattungsfähig',
+          'Grobe Schätzung. Eine Taxi-Erstattung ist nicht garantiert – bei Zügen gelten ggf. die Fahrgastrechte, Bedingungen beim Verkehrsunternehmen prüfen.',
         accessible: true,
-        pickupInfo: 'Rollstuhlgerecht · Direktabholung an deinem Startpunkt',
+        pickupInfo: 'Rollstuhlgerechtes Fahrzeug beim Taxiunternehmen ausdrücklich anfragen',
         color: '#0284c7',
         steps: [
           {
             mode: 'taxi',
             label: `Barrierefreies Taxi (${distKm.toFixed(1).replace('.', ',')} km) bis ${to?.shortName || 'Ziel'}`,
-            provider: 'Taxi KL',
+            provider: 'Taxi',
             durationMin: uberDriveMin + 4,
             priceEur: Number((4.2 + distKm * 2.3).toFixed(2)),
             path: directPath,
@@ -420,9 +378,10 @@ export function finalizeTripRoutes(
     dateTime
   );
 
+  const now = Date.now();
   return rawAll.sort((a, b) => {
-    const depA = a.departureTs ?? Date.now();
-    const depB = b.departureTs ?? Date.now();
+    const depA = a.departureTs ?? now;
+    const depB = b.departureTs ?? now;
     if (depA !== depB) return depA - depB;
     return a.durationMin - b.durationMin;
   });

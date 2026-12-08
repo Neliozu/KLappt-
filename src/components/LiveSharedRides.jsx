@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, ExternalLink, Loader2, Plus, Trash2, Users } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { readLegacyString, readStorage, writeStorage } from '../lib/storage';
+
 
 function buildUberUrl(ride) {
   if (!ride.from_lat || !ride.from_lng || !ride.to_lat || !ride.to_lng) return null;
@@ -23,20 +25,21 @@ export default function LiveSharedRides({
   lineNote = '',
   defaultDisplayName = '',
   authUser = null,
+  onActivate,
 }) {
   const [rides, setRides] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
 
-  const [displayName, setDisplayName] = useState(() => {
-    if (defaultDisplayName) return defaultDisplayName;
-    try {
-      return localStorage.getItem('kl_display_name') || '';
-    } catch {
-      return '';
-    }
-  });
+  const [displayName, setDisplayName] = useState(
+    () => defaultDisplayName || readLegacyString('kl_display_name', '')
+  );
+
+  // Konto-Sync aktivieren, sobald Fahrgemeinschaften genutzt werden (Supabase ist ohnehin geladen)
+  useEffect(() => {
+    onActivate?.();
+  }, [onActivate]);
 
   useEffect(() => {
     if (defaultDisplayName) {
@@ -48,20 +51,8 @@ export default function LiveSharedRides({
   const [submitting, setSubmitting] = useState(false);
   const [joiningId, setJoiningId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
-  const [joinedIds, setJoinedIds] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('kl_joined_rides') || '[]');
-    } catch {
-      return [];
-    }
-  });
-  const [ownTokens, setOwnTokens] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('kl_ride_tokens') || '{}');
-    } catch {
-      return {};
-    }
-  });
+  const [joinedIds, setJoinedIds] = useState(() => readStorage('kl_joined_rides', []));
+  const [ownTokens, setOwnTokens] = useState(() => readStorage('kl_ride_tokens', {}));
 
   const loadRides = useCallback(async () => {
     const { data, error: err } = await supabase
@@ -81,6 +72,7 @@ export default function LiveSharedRides({
   }, []);
 
   useEffect(() => {
+    let reloadTimer = null;
     loadRides();
 
     const channel = supabase
@@ -89,12 +81,15 @@ export default function LiveSharedRides({
         'postgres_changes',
         { event: '*', schema: 'public', table: 'shared_rides' },
         () => {
-          loadRides();
+          // Mehrere Änderungen kurz hintereinander → nur einmal neu laden
+          clearTimeout(reloadTimer);
+          reloadTimer = setTimeout(loadRides, 400);
         }
       )
       .subscribe();
 
     return () => {
+      clearTimeout(reloadTimer);
       supabase.removeChannel(channel);
     };
   }, [loadRides]);
@@ -103,15 +98,15 @@ export default function LiveSharedRides({
     setDisplayName(name);
     try {
       localStorage.setItem('kl_display_name', name);
-    } catch {}
+    } catch {
+      // Name gilt dann nur für diese Sitzung
+    }
   };
 
   const markJoined = (rideId) => {
     const next = [...new Set([...joinedIds, rideId])];
     setJoinedIds(next);
-    try {
-      localStorage.setItem('kl_joined_rides', JSON.stringify(next));
-    } catch {}
+    writeStorage('kl_joined_rides', next);
   };
 
   const handleCreateRide = async (e) => {
@@ -143,9 +138,7 @@ export default function LiveSharedRides({
         markJoined(created.ride_id);
         const nextTokens = { ...ownTokens, [created.ride_id]: created.delete_token };
         setOwnTokens(nextTokens);
-        try {
-          localStorage.setItem('kl_ride_tokens', JSON.stringify(nextTokens));
-        } catch {}
+        writeStorage('kl_ride_tokens', nextTokens);
       }
       setShowForm(false);
       setMeetingPoint('');
@@ -175,9 +168,7 @@ export default function LiveSharedRides({
           const nextTokens = { ...ownTokens };
           delete nextTokens[rideId];
           setOwnTokens(nextTokens);
-          try {
-            localStorage.setItem('kl_ride_tokens', JSON.stringify(nextTokens));
-          } catch {}
+          writeStorage('kl_ride_tokens', nextTokens);
         }
         await loadRides();
       }
@@ -202,22 +193,34 @@ export default function LiveSharedRides({
     setJoiningId(ride.id);
     setError('');
     try {
-      const existing = Array.isArray(ride.participants) ? ride.participants : [];
-      const nextParticipants = [...existing, name];
-      const nextTaken = Math.min(ride.seats_total, ride.seats_taken + 1);
-      const nextStatus = nextTaken >= ride.seats_total ? 'full' : 'open';
+      // Bevorzugt: atomarer Beitritt in der Datenbank (siehe docs/supabase-vorschlag.sql).
+      // Verhindert, dass sich zwei gleichzeitige Beitritte gegenseitig überschreiben.
+      const { error: rpcErr } = await supabase.rpc('join_shared_ride', {
+        p_ride_id: ride.id,
+        p_name: name,
+      });
 
-      const { error: updErr } = await supabase
-        .from('shared_rides')
-        .update({
-          seats_taken: nextTaken,
-          participants: nextParticipants,
-          status: nextStatus,
-        })
-        .eq('id', ride.id)
-        .lt('seats_taken', ride.seats_total);
-
-      if (updErr) throw updErr;
+      if (rpcErr && rpcErr.code === 'PGRST202') {
+        // Funktion existiert (noch) nicht → alter Weg als Übergangslösung
+        const existing = Array.isArray(ride.participants) ? ride.participants : [];
+        const nextTaken = Math.min(ride.seats_total, ride.seats_taken + 1);
+        const { data: updated, error: updErr } = await supabase
+          .from('shared_rides')
+          .update({
+            seats_taken: nextTaken,
+            participants: [...existing, name],
+            status: nextTaken >= ride.seats_total ? 'full' : 'open',
+          })
+          .eq('id', ride.id)
+          .eq('seats_taken', ride.seats_taken) // nur, wenn sich inzwischen niemand eingetragen hat
+          .select('id');
+        if (updErr) throw updErr;
+        if (!updated?.length) {
+          throw new Error('Die Gruppe hat sich gerade geändert – bitte noch einmal versuchen.');
+        }
+      } else if (rpcErr) {
+        throw rpcErr;
+      }
       markJoined(ride.id);
       await loadRides();
     } catch (err) {

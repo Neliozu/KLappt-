@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import L from 'leaflet';
-import { KL_CENTER, KL_MAP_VEHICLES } from '../data/klMobilityData';
+import { KL_CENTER } from '../lib/constants';
 import { getModeStyle } from '../lib/modeStyles';
 
 function escapeHtml(str) {
@@ -83,7 +83,6 @@ export default function KLMap({
   activeRoute,
   liveVehicles = [],
   hasLiveVehiclesLoaded = false,
-  gbfsMeta = null,
   disruptionActive = false,
   easyMode = false,
 }) {
@@ -148,11 +147,9 @@ export default function KLMap({
 
     group.clearLayers();
 
-    const markersToRender = hasLiveVehiclesLoaded
-      ? liveVehicles
-      : liveVehicles.length > 0
-      ? liveVehicles
-      : KL_MAP_VEHICLES;
+    // Nur echte Live-Fahrzeuge zeigen. Früher erschienen hier bei einem Ladefehler
+    // erfundene Beispiel-Fahrzeuge, die wie echte aussahen.
+    const markersToRender = hasLiveVehiclesLoaded ? liveVehicles : [];
 
     markersToRender.forEach((v) => {
       L.marker(v.coords, { icon: createVehicleDot(v.type) })
