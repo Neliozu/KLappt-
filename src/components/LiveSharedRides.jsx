@@ -193,34 +193,12 @@ export default function LiveSharedRides({
     setJoiningId(ride.id);
     setError('');
     try {
-      // Bevorzugt: atomarer Beitritt in der Datenbank (siehe docs/supabase-vorschlag.sql).
-      // Verhindert, dass sich zwei gleichzeitige Beitritte gegenseitig überschreiben.
       const { error: rpcErr } = await supabase.rpc('join_shared_ride', {
         p_ride_id: ride.id,
         p_name: name,
       });
 
-      if (rpcErr && rpcErr.code === 'PGRST202') {
-        // Funktion existiert (noch) nicht → alter Weg als Übergangslösung
-        const existing = Array.isArray(ride.participants) ? ride.participants : [];
-        const nextTaken = Math.min(ride.seats_total, ride.seats_taken + 1);
-        const { data: updated, error: updErr } = await supabase
-          .from('shared_rides')
-          .update({
-            seats_taken: nextTaken,
-            participants: [...existing, name],
-            status: nextTaken >= ride.seats_total ? 'full' : 'open',
-          })
-          .eq('id', ride.id)
-          .eq('seats_taken', ride.seats_taken) // nur, wenn sich inzwischen niemand eingetragen hat
-          .select('id');
-        if (updErr) throw updErr;
-        if (!updated?.length) {
-          throw new Error('Die Gruppe hat sich gerade geändert – bitte noch einmal versuchen.');
-        }
-      } else if (rpcErr) {
-        throw rpcErr;
-      }
+      if (rpcErr) throw rpcErr;
       markJoined(ride.id);
       await loadRides();
     } catch (err) {
