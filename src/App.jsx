@@ -1221,6 +1221,17 @@ export default function App() {
               />
             )}
           </div>
+
+          {/* Dezenter Prototyp- & Urheberhinweis */}
+          <footer className="shrink-0 border-t border-[#d7e2ee] bg-[#f4f7fa]/90 px-4 py-2 text-[11px] leading-snug text-[#6989ab]">
+            <p>
+              <span className="font-semibold text-[#042449]">Work in Progress</span> – Dies ist
+              lediglich ein Prototyp – Erstellt von Colin Buck, Jasmin Schmitt und Jule Bauer.
+            </p>
+            <p className="mt-0.5 text-[10px] text-[#6989ab]/90">
+              Eigentümer der Seite, des Backends und des Codes ist Colin Buck.
+            </p>
+          </footer>
         </aside>
 
         {/* Right Full-Bleed Map */}
