@@ -13,9 +13,11 @@
     "deploy": "npm run check && npx wrangler pages deploy dist --project-name ko-mobilitaet-kl"
   },
   "dependencies": {
+    "@maplibre/maplibre-gl-leaflet": "^0.1.4",
     "@supabase/supabase-js": "^2.119.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.511.0",
+    "maplibre-gl": "^5.24.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

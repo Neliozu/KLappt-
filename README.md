@@ -36,7 +36,6 @@ src/
   components/        ← UI-Bausteine (RouteCard, TripDetailsModal, …)
   lib/               ← Formatierung, Konstanten, Anbieter-Links, Supabase (lazy)
 tests/               ← Vitest
-docs/                ← Vorschläge, die DB-Zugriff brauchen
 ```
 
 **Regel:** API-Änderungen nur in `server/apiHandler.js` bzw. `server/providers/`. Die beiden Adapter
@@ -49,5 +48,4 @@ müssen nicht mehr synchron gehalten werden.
 - **Externe Gratis-Dienste** (Nominatim, FOSSGIS-/OSRM-Routing, Transitous) haben Fair-Use-Regeln.
   Trag in `server/config.js` eine Kontakt-E-Mail ein. Bei echtem Traffic brauchst du eigene
   bzw. bezahlte Instanzen.
-- **Supabase-Schema** liegt noch nicht im Repo → siehe `docs/supabase-vorschlag.sql` (Schritt 0).
 - Der „Test-Störung“-Button erscheint nur lokal (`npm run dev`) oder mit `?demo=1` in der URL.

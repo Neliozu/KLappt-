@@ -9,6 +9,9 @@ function manualChunks(id) {
   if (!id.includes('node_modules')) return undefined;
   if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react';
   if (id.includes('node_modules/leaflet/')) return 'vendor-leaflet';
+  if (id.includes('node_modules/maplibre-gl/') || id.includes('node_modules/@maplibre/')) {
+    return 'vendor-maplibre';
+  }
   if (id.includes('node_modules/@supabase/')) return 'vendor-supabase';
   if (id.includes('node_modules/lucide-react/')) return 'vendor-icons';
   return undefined;

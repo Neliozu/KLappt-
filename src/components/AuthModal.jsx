@@ -60,6 +60,8 @@ export default function AuthModal({
   const [password, setPassword] = useState('');
   const [regName, setRegName] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [showStorageInfo, setShowStorageInfo] = useState(false);
@@ -92,6 +94,7 @@ export default function AuthModal({
     if (open) {
       setError('');
       setInfo('');
+      setNeedsConfirmation(false);
       setNameSaved(false);
       setPasswordErr('');
       setPasswordMsg('');
@@ -101,7 +104,14 @@ export default function AuthModal({
         setShowChangePassword(true);
       }
     }
-  }, [open, mode, recoveryMode]);
+  }, [open, recoveryMode]);
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
+    setInfo('');
+    if (nextMode === 'reset') setNeedsConfirmation(false);
+  };
 
   if (!open) return null;
 
@@ -128,34 +138,70 @@ export default function AuthModal({
           password,
         });
         if (signInErr) throw signInErr;
+        setNeedsConfirmation(false);
         setPassword('');
         onClose();
       } else {
         const cleanName = regName.trim();
+        const emailRedirectTo =
+          typeof window !== 'undefined' ? `${window.location.origin}/` : undefined;
         const { data, error: signUpErr } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
+            emailRedirectTo,
             data: cleanName ? { display_name: cleanName } : undefined,
           },
         });
         if (signUpErr) throw signUpErr;
 
         if (data?.session) {
+          setNeedsConfirmation(false);
           setPassword('');
           onClose();
         } else {
+          setNeedsConfirmation(true);
           setInfo(
-            'Konto erstellt! Bitte prüfe dein Postfach und klicke auf den Bestätigungslink, um dich anzumelden.'
+            'Konto erstellt! Bitte prüfe dein Postfach (auch Spam) und klicke auf den Bestätigungslink, um dich anzumelden.'
           );
           setMode('login');
           setPassword('');
         }
       }
     } catch (err) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('email not confirmed')) {
+        setNeedsConfirmation(true);
+      }
       setError(translateAuthError(err?.message));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError('Bitte gib zuerst deine E-Mail-Adresse ein.');
+      return;
+    }
+    setError('');
+    setInfo('');
+    setResending(true);
+    try {
+      const emailRedirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/` : undefined;
+      const { error: resendErr } = await supabase.auth.resend({
+        type: 'signup',
+        email: trimmedEmail,
+        options: { emailRedirectTo },
+      });
+      if (resendErr) throw resendErr;
+      setInfo('Bestätigungsmail wurde erneut gesendet. Bitte prüfe dein Postfach.');
+    } catch (err) {
+      setError(translateAuthError(err?.message));
+    } finally {
+      setResending(false);
     }
   };
 
@@ -285,7 +331,7 @@ export default function AuthModal({
               <div className="mb-4 grid grid-cols-2 rounded-lg border border-[#d7e2ee] bg-[#f4f7fa] p-1">
                 <button
                   type="button"
-                  onClick={() => setMode('login')}
+                  onClick={() => switchMode('login')}
                   className={`rounded-md py-1.5 text-xs font-semibold transition ${
                     mode === 'login'
                       ? 'bg-[#042449] text-white shadow-sm'
@@ -296,7 +342,7 @@ export default function AuthModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMode('register')}
+                  onClick={() => switchMode('register')}
                   className={`rounded-md py-1.5 text-xs font-semibold transition ${
                     mode === 'register'
                       ? 'bg-[#042449] text-white shadow-sm'
@@ -316,6 +362,19 @@ export default function AuthModal({
             {info && (
               <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
                 {info}
+              </div>
+            )}
+            {needsConfirmation && mode === 'login' && (
+              <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-[#d7e2ee] bg-[#f4f7fa] px-3 py-2 text-xs text-[#042449]">
+                <span>Keine Mail erhalten?</span>
+                <button
+                  type="button"
+                  disabled={resending}
+                  onClick={handleResendConfirmation}
+                  className="font-semibold text-[#042449] underline hover:text-[#0a366b] disabled:opacity-50"
+                >
+                  {resending ? 'Wird gesendet…' : 'Bestätigungsmail erneut senden'}
+                </button>
               </div>
             )}
 
@@ -358,7 +417,7 @@ export default function AuthModal({
                     {mode === 'login' && (
                       <button
                         type="button"
-                        onClick={() => setMode('reset')}
+                        onClick={() => switchMode('reset')}
                         className="text-[11px] font-medium text-[#6989ab] hover:text-[#042449] hover:underline"
                       >
                         Passwort vergessen?
@@ -396,7 +455,7 @@ export default function AuthModal({
               {mode === 'reset' && (
                 <button
                   type="button"
-                  onClick={() => setMode('login')}
+                  onClick={() => switchMode('login')}
                   className="w-full py-1 text-center text-xs font-medium text-[#6989ab] hover:text-[#042449]"
                 >
                   Zurück zur Anmeldung
